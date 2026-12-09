@@ -88,7 +88,8 @@ def _chain_types(runnable) -> list[str]:
     links = (
         [runnable.runnable, *runnable.fallbacks] if hasattr(runnable, "fallbacks") else [runnable]
     )
-    return [type(link).__name__ for link in links]
+    # The primary link is wrapped by llm.watch_primary (a RunnableBinding).
+    return [type(getattr(link, "bound", link)).__name__ for link in links]
 
 
 def test_chain_is_gemini_then_gemini_fallback_then_claude(keys):
@@ -99,7 +100,9 @@ def test_chain_is_gemini_then_gemini_fallback_then_claude(keys):
         "ChatGoogleGenerativeAI",
         "ClaudeChatModel",
     ]
-    assert chain.runnable.max_retries == 1
+    # Primary fails fast (no retry, see llm.PRIMARY_TIMEOUT_S), the fallback keeps one retry.
+    assert chain.runnable.bound.max_retries == 0
+    assert chain.fallbacks[0].max_retries == 1
 
 
 def test_chain_without_one_provider(keys):
