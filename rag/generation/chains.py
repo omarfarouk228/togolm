@@ -25,6 +25,8 @@ from rag.generation.llm import (
     get_chat_model_with_fallback,
     has_distinct_fallback_model,
     llm_available,
+    use_primary_model,
+    watch_primary,
 )
 from rag.generation.prompts import (
     IMAGE_ANSWER_SYSTEM,
@@ -89,14 +91,21 @@ def route_query(question: str, history: History | None = None) -> Intent:
     """
     if not gemini_available():
         return "on_topic"
-    model = get_chat_model(max_output_tokens=ROUTER_MAX_OUTPUT_TOKENS).with_structured_output(
-        QueryRoute
-    )
+    fallback_model = None
     if has_distinct_fallback_model():
         fallback_model = get_chat_model(
             max_output_tokens=ROUTER_MAX_OUTPUT_TOKENS, use_fallback_model=True
         ).with_structured_output(QueryRoute)
-        model = model.with_fallbacks([fallback_model])
+    if use_primary_model():
+        model = watch_primary(
+            get_chat_model(max_output_tokens=ROUTER_MAX_OUTPUT_TOKENS).with_structured_output(
+                QueryRoute
+            )
+        )
+        if fallback_model is not None:
+            model = model.with_fallbacks([fallback_model])
+    else:
+        model = fallback_model
     try:
         result = (ROUTER_PROMPT | model).invoke(
             {
