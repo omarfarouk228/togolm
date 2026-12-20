@@ -20,14 +20,15 @@ Stats counters written on every request (35-day TTL):
 Environment:
     REDIS_URL           — Redis connection URL (takes priority)
     CELERY_BROKER_URL   — reused as Redis URL if REDIS_URL is not set
+    (see api.app.core.redis, the one place that builds the client)
 """
 
 import datetime
-import os
 
 import redis
 from fastapi import Depends, HTTPException, Request
 
+from api.app.core import redis as shared_redis
 from api.app.core.auth import APIKeyRecord, get_api_key
 
 # Limits: plan → (max_requests, window_in_seconds)
@@ -60,16 +61,10 @@ def _get_client_id(request: Request) -> str | None:
 
 _STATS_TTL = 35 * 86_400  # keep 35 days of stats
 
-# Module-level singleton — one ConnectionPool shared across all workers in the process
-_redis_client: redis.Redis | None = None
-
 
 def _get_redis() -> redis.Redis:
-    global _redis_client
-    if _redis_client is None:
-        url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
-        _redis_client = redis.from_url(url, decode_responses=True)
-    return _redis_client
+    """The process-wide client (api.app.core.redis), with socket timeouts."""
+    return shared_redis.get_redis()
 
 
 def _get_client_ip(request: Request) -> str:
@@ -86,13 +81,16 @@ def _get_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-async def check_rate_limit(
+def check_rate_limit(
     request: Request,
     api_key: APIKeyRecord | str | None = Depends(get_api_key),
 ) -> None:
     """
     FastAPI dependency — enforces per-plan rate limits via Redis.
     Also records daily stats counters for the /v1/admin/stats endpoint.
+
+    A plain function on purpose: FastAPI runs it in the threadpool, so the
+    Redis round-trips never hold the event loop.
 
     Raises:
         HTTPException 429 — rate limit exceeded
@@ -108,14 +106,18 @@ async def check_rate_limit(
         identifier = _get_client_ip(request)
 
     max_req, window = _LIMITS.get(plan, _LIMITS["dev"])
-    # (redis key, limit) pairs; the request must fit within every one.
+    # (redis key, limit) pairs, checked in order; the request must fit within
+    # every one, and the first one exceeded stops the others from being touched.
     buckets = [(f"rl:{plan}:{identifier}", max_req)]
     if plan == "anon":
         client_id = _get_client_id(request)
         if client_id:
+            # The per-IP ceiling comes first: past it no per-device key is
+            # created, so made-up X-Client-Id values cannot fill Redis with
+            # one key each.
             buckets = [
-                (f"rl:anon-device:{identifier}:{client_id}", max_req),
                 (f"rl:anon-ip:{identifier}", ANON_SHARED_IP_LIMIT),
+                (f"rl:anon-device:{identifier}:{client_id}", max_req),
             ]
     today = datetime.date.today().isoformat()
 
@@ -128,8 +130,9 @@ async def check_rate_limit(
             count = r.incr(redis_key)
             if count == 1:
                 r.expire(redis_key, window)
-            if count > limit and exceeded_limit is None:
+            if count > limit:
                 exceeded_limit = limit
+                break
 
         # Stats counters — pipeline to keep it one round-trip
         pipe = r.pipeline()
