@@ -7,11 +7,11 @@ on submissions instead):
   POST /v1/contribute/reviews             — submit one review
 
 Admin:
-  GET    /v1/admin/language-reviews        — reviews with their item
-  PATCH  /v1/admin/language-reviews/{id}   — approve / reject
-  GET    /v1/admin/language-items          — items, e.g. ?active=false&origin=live
-  PATCH  /v1/admin/language-items/{id}     — publish / withdraw an item
-  DELETE /v1/admin/language-items/{id}     — delete an item and its reviews
+  GET    /v1/admin/language-reviews        : reviews with their item
+  PATCH  /v1/admin/language-reviews/{id}   : approve / reject
+  GET    /v1/admin/language-items          : items, e.g. ?active=false&origin=live
+  PATCH  /v1/admin/language-items/{id}     : publish / withdraw an item
+  DELETE /v1/admin/language-items/{id}     : delete an item and its reviews
 
 Only APPROVED reviews are used by generation (rag.generation.language_examples):
 this text comes from anonymous visitors and ends up in the model's prompt, so

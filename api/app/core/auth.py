@@ -18,7 +18,7 @@ The plain-text key is NEVER stored — only its SHA-256 hash.
 Environment (fallback only):
     API_KEYS — comma-separated raw keys accepted without a DB record.
                Leave empty in production. Useful for local dev / CI.
-    API_ENV  — "development", "dev", "local", "test", "testing" or "ci"
+    API_ENV  : "development", "dev", "local", "test", "testing" or "ci"
                turn on the accept-any-key shortcut when API_KEYS is empty.
                Anything else, including unset, keeps it off.
 """
@@ -183,7 +183,7 @@ def get_api_key(
 
     Raises:
         HTTPException 401 — key provided but not recognised anywhere
-        HTTPException 503 — the key could not be checked (database unavailable)
+        HTTPException 503: the key could not be checked (database unavailable)
     """
     if x_api_key is None:
         return None  # anonymous

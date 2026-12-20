@@ -5,8 +5,8 @@ Endpoints:
   POST /v1/query            — RAG query over the Togolese corpus
   POST /v1/embed            — Generate embeddings via TogoLM
   GET  /v1/categories       — List available corpus categories
-  GET  /v1/stats            — Public corpus statistics (cached)
-  GET  /v1/documents/recent — Small fixed-size recent-documents feed (cached)
+  GET  /v1/stats            : Public corpus statistics (cached)
+  GET  /v1/documents/recent : Small fixed-size recent-documents feed (cached)
   GET  /v1/documents        — Paginated document list
   GET  /v1/documents/{id}   — Single document with chunks
   GET  /v1/search           — Full-text keyword search
@@ -16,10 +16,10 @@ Endpoints:
   POST /v1/bots/telegram/webhook, GET|POST /v1/bots/whatsapp/webhook — messaging bots
 
 Probes (not under /v1):
-  GET /health            — static liveness answer, for the container healthcheck
-  GET /ready             — can this process reach PostgreSQL and Redis?
-  GET /health/generation — did the last answer generation succeed?
-  GET /health/retrieval  — state of the retrieval layer (embeddings, search)
+  GET /health            : static liveness answer, for the container healthcheck
+  GET /ready             : can this process reach PostgreSQL and Redis?
+  GET /health/generation : did the last answer generation succeed?
+  GET /health/retrieval  : state of the retrieval layer (embeddings, search)
 """
 
 import logging

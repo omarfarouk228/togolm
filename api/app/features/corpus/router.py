@@ -233,7 +233,7 @@ def recent_documents(
 ):
     """Small, unauthenticated feed of recent documents for display (homepage,
     marketing surfaces), outside the plan quota and cached for a few minutes.
-    Not paginated or filterable — use GET /v1/documents for browsing, which
+    Not paginated or filterable: use GET /v1/documents for browsing, which
     stays behind the rate limit."""
     documents = cached("corpus:recent_documents", RECENT_TTL_S, _load_recent_documents)
     _cacheable(response, RECENT_MAX_AGE_S)
