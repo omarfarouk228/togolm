@@ -11,12 +11,17 @@ Generation (LLM) is kept separate in ``generation``; this module only handles
 retrieval and returns scored chunks with metadata.
 """
 
+import hashlib
+import json
 import os
 import time
+import unicodedata
 from dataclasses import dataclass
 
 from db import get_conn
+from rag.indexation import embed_budget
 from rag.indexation.embedder import get_embedder
+from rag.retrieval import health
 from rag.retrieval.enrichment import (
     detect_office_phrase,
     is_enumeration_query,
@@ -185,6 +190,71 @@ def _get_embedder():
     return _embedder
 
 
+# Query vectors are cached: the same questions come back (suggested questions
+# on the home page, bots, retries) and each embedding costs one unit of a small
+# daily quota. A vector only depends on the text and the model, so a long TTL
+# is safe; the model id is part of the key.
+QUERY_CACHE_TTL_S = int(os.getenv("QUERY_EMBED_CACHE_TTL_S", str(30 * 86400)))
+_QUERY_CACHE_PREFIX = "togolm:qvec:"
+
+
+def _query_cache_key(question: str, model_id: str) -> str:
+    normalized = " ".join(unicodedata.normalize("NFC", question).lower().split())
+    digest = hashlib.sha1(f"{model_id}\n{normalized}".encode(), usedforsecurity=False)
+    return _QUERY_CACHE_PREFIX + digest.hexdigest()
+
+
+def _cached_query_vector(key: str) -> list[float] | None:
+    try:
+        raw = embed_budget.redis_call(lambda client: client.get(key))
+        vector = json.loads(raw) if raw else None
+        return vector if isinstance(vector, list) and vector else None
+    except Exception:
+        return None
+
+
+def _store_query_vector(key: str, vector) -> None:
+    try:
+        payload = json.dumps([float(x) for x in vector])
+        embed_budget.redis_call(lambda client: client.set(key, payload, ex=QUERY_CACHE_TTL_S))
+    except Exception:
+        pass
+
+
+def embed_query(question: str, embedder) -> list[float] | None:
+    """Vector of the question, or None when it can't be embedded.
+
+    None makes ``retrieve`` fall back to full-text search only. That used to
+    happen silently for most of the day once the embedding quota was spent;
+    every occurrence is now logged and counted (rag.retrieval.health), and
+    the API is not even called while its daily quota is known to be exhausted.
+    Redis (cache, quota marker, counters) is optional: without it the question
+    is simply embedded as before.
+    """
+    model_id = getattr(embedder, "model_id", None)
+    key = None
+    if isinstance(model_id, str) and QUERY_CACHE_TTL_S > 0:
+        key = _query_cache_key(question, model_id)
+        cached = _cached_query_vector(key)
+        if cached is not None:
+            health.record_vector_ok()
+            return cached
+
+    if embed_budget.is_metered(embedder) and embed_budget.is_exhausted():
+        health.record_vector_fallback("quota_exhausted")
+        return None
+    try:
+        vector = embedder.encode_query(question)
+    except Exception as exc:
+        reason = "quota_exhausted" if embed_budget.note_error(exc) else "embedding_error"
+        health.record_vector_fallback(reason, exc)
+        return None
+    if key is not None:
+        _store_query_vector(key, vector)
+    health.record_vector_ok()
+    return vector
+
+
 @dataclass
 class RetrievedChunk:
     title: str
@@ -216,10 +286,7 @@ def retrieve(
     the topic in subcategory, so a strict category match would miss them.
     """
     embedder = _get_embedder()
-    try:
-        query_vector = embedder.encode_query(question)
-    except Exception:
-        query_vector = None
+    query_vector = embed_query(question, embedder)
     model_id = getattr(embedder, "model_id", None)
 
     # Enumeration questions ("liste des ministres", "composition du...") tend to
