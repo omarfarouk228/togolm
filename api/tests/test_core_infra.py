@@ -42,12 +42,14 @@ def test_redis_client_has_timeouts_and_is_shared(fresh_redis_factory, monkeypatc
         first = shared_redis.get_redis()
         second = shared_redis.get_redis()
     assert first is second
-    from_url.assert_called_once_with(
-        "redis://cache.internal:6379/3",
-        decode_responses=True,
-        socket_timeout=2.0,
-        socket_connect_timeout=2.0,
-    )
+    from_url.assert_called_once()
+    args, kwargs = from_url.call_args
+    assert args == ("redis://cache.internal:6379/3",)
+    assert kwargs["decode_responses"] is True
+    assert kwargs["socket_timeout"] == 2.0
+    assert kwargs["socket_connect_timeout"] == 2.0
+    # One attempt per command: with Redis down a call costs one timeout, not ten.
+    assert kwargs["retry"].get_retries() == 0
 
 
 def test_redis_url_falls_back_to_the_celery_broker(monkeypatch):

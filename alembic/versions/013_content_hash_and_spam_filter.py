@@ -52,8 +52,10 @@ _DEMO_PAGES = """
 
 
 def upgrade() -> None:
-    op.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash VARCHAR(32)")
-    # No-op on databases without these pages (dev, CI).
+    # Data fix first, ALTER TABLE last: migrations run in one transaction, and
+    # the ALTER takes an exclusive lock on documents that is held until the
+    # commit. Taken last, it is held for an instant instead of the whole delete.
+    # The data fix is a no-op on databases without these pages (dev, CI).
     op.execute(f"""
         DELETE FROM chunks
         WHERE document_id IN (SELECT id FROM documents WHERE {_DEMO_PAGES})
@@ -65,6 +67,7 @@ def upgrade() -> None:
                        || '{{"filtered_reason": "theme_demo_comment_spam"}}'::jsonb
         WHERE {_DEMO_PAGES}
     """)
+    op.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash VARCHAR(32)")
 
 
 def downgrade() -> None:

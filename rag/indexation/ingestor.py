@@ -196,6 +196,19 @@ def fetch_existing_state(cur, url: str, new_hash: str) -> tuple[str, bool, bool]
     return (row[0], bool(row[1]), bool(row[2])) if row else None
 
 
+def is_filtered(cur, document_id: str) -> bool:
+    """True for a document taken out of the corpus on purpose (status 'filtered').
+
+    Such a page must not come back through an ingest: an old dataset file can
+    still hold it, and its chunks were deleted, which would otherwise look
+    like a document to rebuild. Bringing one back is a manual decision (set
+    its status to 'active', then re-ingest).
+    """
+    cur.execute("SELECT status = 'filtered' FROM documents WHERE id = %s", (document_id,))
+    row = cur.fetchone()
+    return bool(row and row[0])
+
+
 def store_content_hash(cur, document_id: str, new_hash: str) -> None:
     """Fill the hash of an unchanged document that has none yet."""
     cur.execute(
@@ -250,10 +263,6 @@ def upsert_document(cur, doc: dict) -> str:
             -- A re-crawl brings dates the first crawl missed (2026-10 spider
             -- date fixes); never erase a known date with a missing one.
             published_at  = COALESCE(EXCLUDED.published_at, documents.published_at),
-            -- A page filtered as spam that passes the ingestion guards again
-            -- (comments cleaned up at the source) comes back.
-            status        = CASE WHEN documents.status = 'filtered' THEN 'active'
-                                 ELSE documents.status END,
             updated_at    = NOW()
         RETURNING id
         """,
@@ -380,6 +389,10 @@ def process_file(
         for doc in tqdm(cleaned_docs, desc=jsonl_path.name):
             new_hash = content_hash(doc["clean_content"])
             existing = fetch_existing_state(cur, doc.get("url") or "", new_hash)
+            if existing is not None and is_filtered(cur, existing[0]):
+                rejected["filtered"] += 1
+                skipped += 1
+                continue
             if existing is not None and existing[1] and not needs_reindex(cur, existing[0], embed):
                 # Content unchanged and already chunked: nothing is deleted,
                 # whether or not every chunk has its vector yet.

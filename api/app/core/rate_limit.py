@@ -128,8 +128,10 @@ def check_rate_limit(
         exceeded_limit = None
         for redis_key, limit in buckets:
             count = r.incr(redis_key)
-            if count == 1:
-                r.expire(redis_key, window)
+            # Every call, not only the first: if the EXPIRE after the first
+            # INCR is lost (timeout), the counter would never expire and its
+            # owner would stay refused forever. NX keeps the window fixed.
+            r.expire(redis_key, window, nx=True)
             if count > limit:
                 exceeded_limit = limit
                 break
@@ -165,8 +167,7 @@ def within_limit(name: str, identifier: str, limit: int, window_s: int) -> bool:
     try:
         r = _get_redis()
         count = r.incr(key)
-        if count == 1:
-            r.expire(key, window_s)
+        r.expire(key, window_s, nx=True)  # see check_rate_limit
         return count <= limit
     except Exception:
         return True

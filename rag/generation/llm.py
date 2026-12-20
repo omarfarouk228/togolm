@@ -15,6 +15,8 @@ from functools import lru_cache
 import redis
 from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from rag.generation.claude import claude_available, get_claude_model
 
@@ -86,6 +88,7 @@ def _redis() -> redis.Redis:
             decode_responses=True,
             socket_timeout=_REDIS_TIMEOUT_S,
             socket_connect_timeout=_REDIS_TIMEOUT_S,
+            retry=Retry(NoBackoff(), 0),  # one attempt: the bench fails open
         )
     return _redis_client
 

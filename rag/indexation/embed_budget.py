@@ -29,6 +29,8 @@ import time
 from datetime import UTC, datetime, timedelta, timezone
 
 import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from rag.indexation.embedder import LOCAL_MODEL_ID
 
@@ -53,7 +55,11 @@ def _redis() -> redis.Redis:
     if _client is None:
         url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
         _client = redis.from_url(
-            url, decode_responses=True, socket_timeout=1, socket_connect_timeout=1
+            url,
+            decode_responses=True,
+            socket_timeout=1,
+            socket_connect_timeout=1,
+            retry=Retry(NoBackoff(), 0),  # one attempt: callers fail open
         )
     return _client
 

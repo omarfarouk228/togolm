@@ -241,6 +241,9 @@ def test_within_limit_counts_per_identifier_and_fails_open():
         assert within_limit("thing", "1.2.3.4", 2, 60)
         assert within_limit("thing", "1.2.3.4", 2, 60)
         assert not within_limit("thing", "1.2.3.4", 2, 60)
-    r.expire.assert_called_once_with("togolm:limit:thing:1.2.3.4", 60)
+    # The TTL is set on every call (NX keeps the window fixed), so a lost
+    # EXPIRE can never leave a counter without one.
+    assert r.expire.call_count == 3
+    r.expire.assert_called_with("togolm:limit:thing:1.2.3.4", 60, nx=True)
     with patch("api.app.core.rate_limit._get_redis", side_effect=ConnectionError("down")):
         assert within_limit("thing", "1.2.3.4", 2, 60)

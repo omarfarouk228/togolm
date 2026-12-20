@@ -188,6 +188,9 @@ def _sse(event_type: str, text: str) -> str:
 # _HEARTBEAT_INTERVAL_S while the stage is still running.
 
 _HEARTBEAT_INTERVAL_S = float(os.getenv("QUERY_STREAM_HEARTBEAT_S", "10"))
+# Longest the search may run before the stream ends with an error. The LLM
+# stages are bounded by their own client timeouts.
+_STAGE_TIMEOUT_S = float(os.getenv("QUERY_STAGE_TIMEOUT_S", "120"))
 # Rewrite (when there is history) and retrieval start while the router LLM call
 # runs, and are dropped if the message is routed off-topic. "0" turns it off.
 _SPECULATIVE_SEARCH = os.getenv("QUERY_SPECULATIVE_SEARCH", "1").strip() != "0"
@@ -212,13 +215,21 @@ def _submit(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
     return _stage_executor.submit(context.run, lambda: fn(*args, **kwargs))
 
 
-def _wait(future: Future, stage: str) -> Generator[str, None, Any]:
+def _wait(future: Future, stage: str, timeout: float | None = None) -> Generator[str, None, Any]:
     """Yield a heartbeat every _HEARTBEAT_INTERVAL_S until the stage is done,
-    then return its result (or raise its exception)."""
+    then return its result (or raise its exception). With ``timeout``, a stage
+    still running after that many seconds raises TimeoutError."""
+    deadline = time.monotonic() + timeout if timeout else None
     while True:
         done, _ = wait_futures([future], timeout=_HEARTBEAT_INTERVAL_S)
         if done:
             return future.result()
+        if deadline is not None and time.monotonic() >= deadline:
+            # Heartbeats keep the client waiting for as long as we send them,
+            # so a stage that never returns (lock wait, stuck search) must end
+            # here: the caller turns this into the usual error event.
+            future.cancel()
+            raise TimeoutError(f"stage {stage!r} exceeded {timeout:.0f} s")
         yield _status(stage)
 
 
@@ -570,7 +581,9 @@ def _stream_text_query(
             yield _status("rewriting")
     try:
         yield _status("retrieving")
-        search_question, enriched, chunks = yield from _wait(search.future, "retrieving")
+        search_question, enriched, chunks = yield from _wait(
+            search.future, "retrieving", _STAGE_TIMEOUT_S
+        )
     except Exception:
         logger.exception("Retrieval failed (stream)")
         yield from _retrieval_error()

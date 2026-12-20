@@ -16,6 +16,8 @@ import os
 import threading
 
 import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 _client: redis.Redis | None = None
 _lock = threading.Lock()
@@ -44,6 +46,10 @@ def get_redis() -> redis.Redis:
                     decode_responses=True,
                     socket_timeout=timeout,
                     socket_connect_timeout=timeout,
+                    # redis-py retries a failed command up to 10 times with
+                    # backoff by default: with Redis down, every call would
+                    # cost ten timeouts instead of one.
+                    retry=Retry(NoBackoff(), 0),
                 )
     return _client
 

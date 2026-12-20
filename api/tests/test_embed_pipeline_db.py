@@ -148,15 +148,26 @@ def test_changed_content_keeps_the_vectors_of_identical_chunks(conn, tmp_path):
         assert np.allclose(stored, _vector(0.1))
 
 
-def test_filtered_page_that_passes_the_guards_again_comes_back(conn, tmp_path):
+def test_filtered_page_is_never_brought_back_by_an_ingest(conn, tmp_path):
+    # What migration 013 leaves behind: status 'filtered' and no chunks, while
+    # an old dataset file still holds the page (same text, then changed text).
     url = f"https://example.tg/back-{uuid.uuid4()}"
     _ingest(conn, tmp_path, url, _words("mot", 80))
     with conn.cursor() as cur:
         cur.execute("UPDATE documents SET status = 'filtered' WHERE url = %s", (url,))
-    _ingest(conn, tmp_path, url, _words("propre", 80))
-    with conn.cursor() as cur:
-        cur.execute("SELECT status FROM documents WHERE url = %s", (url,))
-        assert cur.fetchone()[0] == "active"
+        cur.execute(
+            "DELETE FROM chunks WHERE document_id = (SELECT id FROM documents WHERE url = %s)",
+            (url,),
+        )
+    for text in (_words("mot", 80), _words("propre", 80)):
+        _ingest(conn, tmp_path, url, text)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT status, (SELECT COUNT(*) FROM chunks WHERE document_id = d.id) "
+                "FROM documents d WHERE url = %s",
+                (url,),
+            )
+            assert cur.fetchone() == ("filtered", 0)
 
 
 def _insert_document(cur, pending: int, days_ahead: int, status: str = "active") -> str:
