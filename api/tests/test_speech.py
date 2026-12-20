@@ -79,7 +79,7 @@ def test_the_endpoint_returns_mp3_and_reports_failures(monkeypatch):
         ok = client.post("/v1/speech", json={"text": "Bonjour", "language": "fr-TG"})
         assert client.post("/v1/speech", json={"text": "x", "language": "ee"}).status_code == 503
     assert (ok.status_code, ok.headers["content-type"], ok.content) == (200, "audio/mpeg", b"mp3")
-    speak.assert_called_once_with("Bonjour", "fr")
+    speak.assert_called_once_with("Bonjour", "fr", None)
     with patch(path, side_effect=speech.SpeechError("down")):
         assert client.post("/v1/speech", json={"text": "Bonjour"}).status_code == 502
 
@@ -161,3 +161,23 @@ def test_whatsapp_sends_the_spoken_answer_when_there_is_one(audio):
         whatsapp.process_message(message)
     send.assert_called_once_with("22890000000", ["Réponse."])
     assert send_audio.call_count == (1 if audio else 0)
+
+
+def test_the_first_part_is_short_and_both_parts_keep_every_word():
+    text = speech.spoken_text("Le casier coûte 500 FCFA. " + "Il se demande en ligne. " * 12, "fr")
+    first, rest = speech.spoken_parts(text)
+    assert first == "Le casier coûte 500 francs CFA. Il se demande en ligne." or len(first) <= 160
+    assert f"{first} {rest}" == text
+    assert speech.spoken_parts("Court.") == ["Court."]
+
+
+def test_a_missing_second_part_is_204(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    with (
+        patch.object(cached, "get_redis", side_effect=ConnectionError),
+        patch.object(speech, "synthesize", return_value=b"mp3") as synthesize,
+    ):
+        first = client.post("/v1/speech", json={"text": "Court.", "part": 0})
+        second = client.post("/v1/speech", json={"text": "Court.", "part": 1})
+    assert (first.status_code, second.status_code) == (200, 204)
+    synthesize.assert_called_once_with("Court.", "fr")
