@@ -2,16 +2,35 @@
 GET /v1/categories       — List corpus categories that hold documents, with counts
 GET /v1/stats            — Public corpus statistics
 GET /v1/documents/recent — Small fixed-size list of recent documents for display
+
+Public, unauthenticated and outside the plan quota, so each answer is cached
+(api.app.core.cache: Redis, plus the process itself when Redis is down) and
+only a generous per-IP cap applies. /v1/stats used to count the 800k-row
+chunks table on every call, inside an async handler: each call froze one of
+the two workers, health checks included.
 """
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
+from api.app.core.cache import cached
+from api.app.core.rate_limit import _get_client_ip, within_limit
+from api.app.features.admin.service import chunk_counts
 from db import get_conn
 
 router = APIRouter(tags=["Corpus"])
 
 RECENT_DOCUMENTS_MAX_LIMIT = 12
+
+# The corpus only moves with ingestion (a few crawls a day).
+STATS_TTL_S = 600
+RECENT_TTL_S = 300
+# What browsers and proxies may keep, on top of the server-side cache.
+STATS_MAX_AGE_S = 300
+RECENT_MAX_AGE_S = 120
+# Cached answers are cheap; this only stops a loop from one address. Generous
+# because many mobile users share one public IP (carrier-grade NAT).
+PUBLIC_READS_PER_IP_PER_MIN = 120
 
 CATEGORIES = [
     "administrative",
@@ -86,32 +105,27 @@ def _non_empty(counts: dict[str, int]) -> list[str]:
     return [cat for cat in CATEGORIES if counts[cat] > 0]
 
 
-@router.get("/categories", response_model=CategoryResponse)
-def list_categories():
-    """Return the categories that currently hold documents, so a filter on any
-    of them returns results. ``counts`` covers every known category, zeros
-    included, to show where coverage is thin."""
+def _load_category_counts() -> dict[str, int]:
     conn = get_conn()
     try:
         with conn.cursor() as cur:
-            counts = _category_counts(cur)
+            return _category_counts(cur)
     finally:
         conn.close()
-    categories = _non_empty(counts)
-    return CategoryResponse(categories=categories, total=len(categories), counts=counts)
 
 
-@router.get("/stats", response_model=StatsResponse)
-async def corpus_stats():
-    """Return live statistics about the corpus from PostgreSQL."""
+def _cached_category_counts() -> dict[str, int]:
+    counts = cached("corpus:category_counts", STATS_TTL_S, _load_category_counts)
+    # A category added since the value was cached counts as empty until refresh.
+    return {cat: int(counts.get(cat, 0)) for cat in CATEGORIES}
+
+
+def _load_stats() -> dict:
     conn = get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM documents WHERE status = 'active'")
             total_docs = cur.fetchone()[0]
-
-            cur.execute("SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL")
-            total_chunks = cur.fetchone()[0]
 
             cur.execute("SELECT DISTINCT language FROM documents WHERE status = 'active'")
             languages = [row[0] for row in cur.fetchall() if row[0]]
@@ -132,31 +146,24 @@ async def corpus_stats():
                 """
             )
             source_rows = cur.fetchall()
-
-            category_counts = _category_counts(cur)
+        # Chunks with an embedding: the count the admin pages already cache.
+        _, embedded_chunks = chunk_counts(conn)
     finally:
         conn.close()
 
-    sources = [
-        SourceStat(source=row[0], documents=row[1], chunks=row[2] or 0) for row in source_rows
-    ]
-
-    return StatsResponse(
-        total_documents=total_docs,
-        total_chunks=total_chunks,
-        languages=sorted(languages) or ["fr"],
-        categories=_non_empty(category_counts),
-        sources=sources,
-        last_updated=last_updated.isoformat() if last_updated else None,
-        model_version="togolm-embed-v1",
-    )
+    return {
+        "total_documents": total_docs,
+        "total_chunks": embedded_chunks,
+        "languages": sorted(languages) or ["fr"],
+        "sources": [
+            {"source": row[0], "documents": row[1], "chunks": row[2] or 0} for row in source_rows
+        ],
+        "last_updated": last_updated.isoformat() if last_updated else None,
+    }
 
 
-@router.get("/documents/recent", response_model=RecentDocumentsResponse)
-async def recent_documents(limit: int = Query(6, ge=1, le=RECENT_DOCUMENTS_MAX_LIMIT)):
-    """Small, unauthenticated, non-rate-limited feed of recent documents for display
-    (homepage, marketing surfaces). Not paginated or filterable — use GET /v1/documents
-    for browsing, which stays behind the rate limit."""
+def _load_recent_documents() -> list[dict]:
+    """The newest RECENT_DOCUMENTS_MAX_LIMIT documents; callers slice."""
     conn = get_conn()
     try:
         with conn.cursor() as cur:
@@ -168,17 +175,66 @@ async def recent_documents(limit: int = Query(6, ge=1, le=RECENT_DOCUMENTS_MAX_L
                 ORDER BY collected_at DESC
                 LIMIT %s
                 """,
-                (limit,),
+                (RECENT_DOCUMENTS_MAX_LIMIT,),
             )
             rows = cur.fetchall()
     finally:
         conn.close()
+    return [
+        {"id": str(r[0]), "source": r[1] or "", "url": r[2], "title": r[3], "category": r[4]}
+        for r in rows
+    ]
 
-    return RecentDocumentsResponse(
-        documents=[
-            RecentDocument(
-                id=str(row[0]), source=row[1] or "", url=row[2], title=row[3], category=row[4]
-            )
-            for row in rows
-        ]
+
+def limit_public_reads(request: Request) -> None:
+    """Per-IP cap shared by the three endpoints (fails open without Redis)."""
+    if not within_limit("public_read", _get_client_ip(request), PUBLIC_READS_PER_IP_PER_MIN, 60):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests, slow down.",
+            headers={"Retry-After": "60"},
+        )
+
+
+def _cacheable(response: Response, max_age_s: int) -> None:
+    response.headers["Cache-Control"] = f"public, max-age={max_age_s}"
+
+
+_limited = [Depends(limit_public_reads)]
+
+
+@router.get("/categories", response_model=CategoryResponse, dependencies=_limited)
+def list_categories(response: Response):
+    """Return the categories that currently hold documents, so a filter on any
+    of them returns results. ``counts`` covers every known category, zeros
+    included, to show where coverage is thin. Cached for a few minutes."""
+    counts = _cached_category_counts()
+    categories = _non_empty(counts)
+    _cacheable(response, STATS_MAX_AGE_S)
+    return CategoryResponse(categories=categories, total=len(categories), counts=counts)
+
+
+@router.get("/stats", response_model=StatsResponse, dependencies=_limited)
+def corpus_stats(response: Response):
+    """Return statistics about the corpus from PostgreSQL, at most a few
+    minutes old."""
+    stats = cached("corpus:stats", STATS_TTL_S, _load_stats)
+    _cacheable(response, STATS_MAX_AGE_S)
+    return StatsResponse(
+        **stats,
+        categories=_non_empty(_cached_category_counts()),
+        model_version="togolm-embed-v1",
     )
+
+
+@router.get("/documents/recent", response_model=RecentDocumentsResponse, dependencies=_limited)
+def recent_documents(
+    response: Response, limit: int = Query(6, ge=1, le=RECENT_DOCUMENTS_MAX_LIMIT)
+):
+    """Small, unauthenticated feed of recent documents for display (homepage,
+    marketing surfaces), outside the plan quota and cached for a few minutes.
+    Not paginated or filterable — use GET /v1/documents for browsing, which
+    stays behind the rate limit."""
+    documents = cached("corpus:recent_documents", RECENT_TTL_S, _load_recent_documents)
+    _cacheable(response, RECENT_MAX_AGE_S)
+    return RecentDocumentsResponse(documents=[RecentDocument(**d) for d in documents[:limit]])
