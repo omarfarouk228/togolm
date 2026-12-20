@@ -153,6 +153,13 @@ class TranscribeRequest(BaseModel):
 class SpeechRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=20_000, description="Answer to read aloud")
     language: str = "fr"
+    part: int | None = Field(
+        None,
+        ge=0,
+        le=1,
+        description="0: the first sentence(s) only, ready sooner; 1: the rest (204 when "
+        "there is none). Omitted: everything",
+    )
 
     @field_validator("language")
     @classmethod

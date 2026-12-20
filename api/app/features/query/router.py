@@ -746,15 +746,19 @@ async def speech(request: SpeechRequest):
     """Read an answer aloud (MP3): French, English, Éwé or Kabiyè.
 
     Formatting and links are left out, and only the first sentences are read
-    (about 450 characters). Counts toward the query rate limit.
+    (about 450 characters). With `part`, the site asks for the short first
+    sentence and the rest at the same time, and starts playing sooner.
+    Counts toward the query rate limit.
     """
     if not speech_available(request.language):
         raise HTTPException(status_code=503, detail="No voice available for this language.")
     try:
-        audio = await asyncio.to_thread(speak, request.text, request.language)
+        audio = await asyncio.to_thread(speak, request.text, request.language, request.part)
     except SpeechLimitReached:
         raise HTTPException(status_code=503, detail="Voice limit reached for today.")
     except SpeechError as exc:
         logger.error("Speech failed (%s): %s", request.language, exc)
         raise HTTPException(status_code=502, detail="Speech failed, try again.")
+    if audio is None:
+        return Response(status_code=204)
     return Response(content=audio, media_type="audio/mpeg")

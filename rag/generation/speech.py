@@ -67,6 +67,18 @@ def spoken_text(markdown: str, language: str) -> str:
     return _cut(" ".join(text.split()), MAX_SPOKEN_CHARS)
 
 
+# The first part is short so that it is ready sooner: the site asks for both
+# parts at once and plays the second while the first is heard.
+FIRST_PART_CHARS = 160
+
+
+def spoken_parts(text: str) -> list[str]:
+    """spoken_text() in two parts, cut between sentences: a short first one."""
+    first = _cut(text, FIRST_PART_CHARS)
+    rest = text[len(first) :].strip()
+    return [first, rest] if rest else [first]
+
+
 def _read_wav(data: bytes) -> tuple[int, bytes]:
     """(sample rate, 16-bit mono samples) of a WAV file."""
     with wave.open(io.BytesIO(data)) as wav:

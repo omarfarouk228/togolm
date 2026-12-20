@@ -37,11 +37,17 @@ def _count_one() -> None:
         raise SpeechLimitReached("daily limit")
 
 
-def speak(markdown: str, language: str) -> bytes:
-    """MP3 of an answer (its first sentences). Raises SpeechError."""
+def speak(markdown: str, language: str, part: int | None = None) -> bytes | None:
+    """MP3 of an answer (its first sentences), or of one part of it (None for
+    a second part that does not exist). Raises SpeechError."""
     text = speech.spoken_text(markdown, language)
     if not text:
         raise speech.SpeechError("nothing to read")
+    if part is not None:
+        parts = speech.spoken_parts(text)
+        if part >= len(parts):
+            return None
+        text = parts[part]
     digest = hashlib.sha256(f"{language}:{text}".encode()).hexdigest()
     key = f"togolm:speech:{digest}"
     try:
