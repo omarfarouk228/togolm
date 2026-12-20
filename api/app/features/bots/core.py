@@ -41,11 +41,28 @@ WELCOME = (
     "Bonjour ! Je suis TogoLM, l'assistant qui répond à vos questions sur le Togo "
     "(démarches, lois, santé, éducation, économie, actualité) à partir de sources "
     "officielles.\n\n"
-    "Posez votre question par écrit ou en message vocal.\n"
-    "Langue des réponses : /fr français, /ee éwé, /kbp kabiyè, /en english.\n"
-    "Alertes chaque matin sur un sujet : /alerte appel d'offres informatique "
-    "(liste : /alertes, arrêt : /stopalertes).\n"
-    "Nouvelle conversation : /nouveau. Aide : /aide."
+    "Posez votre question par écrit ou en message vocal.\n\n"
+    "**Langue des réponses**\n"
+    "/fr français\n"
+    "/ee éwé\n"
+    "/kbp kabiyè\n"
+    "/en english\n\n"
+    "**Alertes chaque matin**\n"
+    "/alerte suivi d'un sujet, par exemple : /alerte appel d'offres informatique\n"
+    "/alertes pour voir vos alertes\n"
+    "/stopalertes pour les arrêter\n\n"
+    "**Conversation**\n"
+    "/nouveau pour repartir de zéro\n"
+    "/aide pour revoir ce message"
+)
+# A bare greeting or "who are you?" gets WELCOME, with the commands: WhatsApp
+# has no /start button and no command menu, so nothing else shows them.
+_GREETING_RE = re.compile(
+    r"(?:(?:bonjour|bonsoir|salut|coucou|hello|hi|hey|slt|bjr|bsr|cc|togolm)[\s!.,]*)+"
+    r"|(?:(?:bonjour|bonsoir|salut)[\s!.,]+)?"
+    r"(?:(?:tu es|vous êtes|t'es) qui|qui (?:es[- ]tu|êtes[- ]vous)|who are you|aide|help|menu)"
+    r"[\s?!.]*",
+    re.IGNORECASE,
 )
 LANGUAGE_SET = {
     "fr": "C'est noté, je réponds en français.",
@@ -407,6 +424,8 @@ def handle_text(
     reply = _command(channel, user_id, text)
     if reply is not None:
         return [to_telegram_html(reply) if style == "html" else to_whatsapp(reply)]
+    if _GREETING_RE.fullmatch(text.strip().replace("\u2019", "'")):
+        return [to_telegram_html(WELCOME) if style == "html" else to_whatsapp(WELCOME)]
     if len(text.strip()) < 3:
         return [TOO_SHORT]
     if not counted and not _within_quota(channel, user_id):
