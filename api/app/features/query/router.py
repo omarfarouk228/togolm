@@ -746,7 +746,7 @@ async def speech(request: SpeechRequest):
     """Read an answer aloud (MP3): French, English, Éwé or Kabiyè.
 
     Formatting and links are left out, and only the first sentences are read
-    (about 600 characters). Counts toward the query rate limit.
+    (about 450 characters). Counts toward the query rate limit.
     """
     if not speech_available(request.language):
         raise HTTPException(status_code=503, detail="No voice available for this language.")
