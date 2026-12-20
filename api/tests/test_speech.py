@@ -51,6 +51,7 @@ def test_passages_keep_every_word():
 def test_ewe_and_kabiye_never_use_gemini(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     monkeypatch.delenv("YODI_API_KEY", raising=False)
+    monkeypatch.setenv("MMS_TTS_ENABLED", "0")
     assert speech.speech_available("fr")
     assert not speech.speech_available("ee")
     with patch.object(speech, "_gemini") as gemini, pytest.raises(speech.SpeechError):
@@ -58,8 +59,30 @@ def test_ewe_and_kabiye_never_use_gemini(monkeypatch):
     gemini.assert_not_called()
 
 
+def test_ewe_and_kabiye_use_mms_then_yodi_if_it_fails(monkeypatch):
+    monkeypatch.delenv("MMS_TTS_ENABLED", raising=False)
+    monkeypatch.delenv("YODI_API_KEY", raising=False)
+    assert speech.speech_available("kbp")
+    with patch.object(speech, "_mms", return_value=(8000, b"\1\0" * 800)) as mms:
+        assert speech.synthesize("Woezɔ.", "ee")
+    mms.assert_called_once_with("Woezɔ.", "ee")
+    monkeypatch.setenv("YODI_API_KEY", "k")
+    with (
+        patch.object(speech, "_mms", side_effect=speech.SpeechError("x")),
+        patch.object(speech, "_yodi", return_value=(8000, b"\1\0" * 800)) as yodi,
+    ):
+        assert speech.synthesize("Woezɔ.", "ee")
+    yodi.assert_called_once()
+
+
+def test_mms_reads_the_kabiye_letter_it_knows():
+    assert speech.mms_text("pυ", "kbp") == "pʋ"
+    assert speech.mms_text("pυ", "ee") == "pυ"
+
+
 def test_yodi_audio_becomes_mp3_and_the_key_stays_with_the_api(monkeypatch):
     monkeypatch.setenv("YODI_API_KEY", "secret")
+    monkeypatch.setenv("MMS_TTS_ENABLED", "0")
     http = MagicMock()
     http.__enter__.return_value = http
     http.post.return_value.json.return_value = {"data": {"audioUrl": "https://files.yodi.tg/a.wav"}}
@@ -74,6 +97,7 @@ def test_yodi_audio_becomes_mp3_and_the_key_stays_with_the_api(monkeypatch):
 def test_the_endpoint_returns_mp3_and_reports_failures(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     monkeypatch.delenv("YODI_API_KEY", raising=False)
+    monkeypatch.setenv("MMS_TTS_ENABLED", "0")
     path = "api.app.features.query.router.speak"
     with patch(path, return_value=b"mp3") as speak:
         ok = client.post("/v1/speech", json={"text": "Bonjour", "language": "fr-TG"})
