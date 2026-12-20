@@ -67,7 +67,10 @@ def process_update(update: dict) -> None:
     try:
         _call("sendChatAction", chat_id=chat_id, action="typing")
         voice = message.get("voice") or message.get("audio")
-        if voice:
+        if voice and core.quota_reached("telegram", user_id):
+            # Checked before the download: no file fetched, nothing transcribed.
+            replies = [core.QUOTA_REACHED.format(n=core.DAILY_LIMIT)]
+        elif voice:
             audio = _download_voice(voice["file_id"])
             replies = (
                 core.handle_voice(
