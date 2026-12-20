@@ -10,6 +10,7 @@ import redis
 from fastapi import HTTPException
 
 from api.app.core import rate_limit
+from api.app.core import redis as shared_redis
 from api.app.core.rate_limit import PLAN_QUOTAS
 from api.app.features.admin.schemas import (
     AdminLoginResponse,
@@ -35,8 +36,9 @@ _TOKEN_TTL_HOURS = 8
 
 
 def get_redis() -> redis.Redis:
-    url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
-    return redis.from_url(url, decode_responses=True)
+    """The process-wide client (it used to be a new client, and a new
+    connection pool without timeouts, on every admin request)."""
+    return shared_redis.get_redis()
 
 
 def _secret() -> str:

@@ -261,7 +261,7 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 | `POSTGRES_*` | Database connection |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL` | Generation, routing, image understanding, embeddings |
 | `ANTHROPIC_API_KEY`, `CLAUDE_MODEL` | Optional Claude fallback when Gemini is unavailable |
-| `API_ENV` | `production` disables the development key fallback |
+| `API_ENV` | `development` (or `dev`, `local`, `test`) enables the development key fallback; any other value, or none, disables it |
 | `API_KEYS` | Static keys; empty in development means any key is accepted (never in production) |
 | `API_SECRET_KEY` | Admin key for `POST /v1/admin/login`: long and random |
 | `ADMIN_JWT_SECRET` | Signs admin JWTs; must differ from `API_SECRET_KEY` (`openssl rand -hex 32`) |

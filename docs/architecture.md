@@ -164,9 +164,9 @@ Tables principales :
 #### Index vectoriel
 
 ```sql
--- IVFFLAT pour cosine similarity (100 listes, optimal pour ~55k chunks)
-CREATE INDEX chunks_embedding_idx ON chunks
-    USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+-- HNSW pour cosine similarity (migration 015), ~825k chunks en production
+CREATE INDEX chunks_embedding_hnsw_idx ON chunks
+    USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 ```
 
 #### Configuration Docker

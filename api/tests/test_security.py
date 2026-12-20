@@ -63,3 +63,46 @@ def test_feedback_sources_must_be_web_links():
     assert client.post("/v1/feedback", json=body).status_code == 422
     body["sources"] = [{"title": "x", "url": "https://example.com"}] * 11
     assert client.post("/v1/feedback", json=body).status_code == 422
+
+
+def test_handlers_doing_database_work_are_not_coroutines():
+    """psycopg2 and redis-py are synchronous: inside an `async def` handler or
+    dependency they hold the event loop, and with it every other request of
+    the worker. Plain functions run in FastAPI's threadpool."""
+    import inspect
+
+    from api.app.core.auth import get_api_key
+    from api.app.core.rate_limit import check_rate_limit
+    from api.app.features.billing.router import paygate_callback
+    from api.app.features.corpus.router import corpus_stats, recent_documents
+    from api.app.features.feedback.router import submit_feedback
+
+    for function in (
+        get_api_key,
+        check_rate_limit,
+        submit_feedback,
+        paygate_callback,
+        corpus_stats,
+        recent_documents,
+    ):
+        assert not inspect.iscoroutinefunction(function), function.__name__
+
+
+def test_feedback_is_stored_without_blocking_and_limited_per_ip():
+    from unittest.mock import MagicMock
+
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchone.return_value = (41,)
+    body = {"category": "incorrect", "question": "q", "answer": "a"}
+    with (
+        patch("api.app.features.feedback.router.get_conn", return_value=conn),
+        patch("api.app.features.feedback.router.within_limit", return_value=True),
+    ):
+        response = client.post("/v1/feedback", json=body)
+    assert response.status_code == 200
+    assert response.json()["id"] == "41"
+    conn.commit.assert_called_once()
+    conn.close.assert_called_once()
+
+    with patch("api.app.features.feedback.router.within_limit", return_value=False):
+        assert client.post("/v1/feedback", json=body).status_code == 429

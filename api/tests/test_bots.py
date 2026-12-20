@@ -174,3 +174,139 @@ def test_voice_searches_with_the_transcribers_french_translation(fake_redis):
     assert ask.call_args.args[2] == "Bonjour, comment vas-tu ?"
     assert ask.call_args.args[3] is True  # no second translation
     assert reply == "Woezɔ !"
+
+
+# ── Quota before any voice work ──────────────────────────────────────────────
+
+
+def test_voice_message_over_the_quota_is_not_transcribed(fake_redis):
+    heard = {"text": "Quel est le taux légal ?", "translation_fr": ""}
+    with (
+        patch("rag.generation.audio.transcribe_audio", return_value=heard) as transcribe,
+        patch.object(core, "_ask", return_value=core.Answer("5,36 %.", [])) as ask,
+        patch.object(core, "DAILY_LIMIT", 1),
+    ):
+        first = core.handle_voice("telegram", "9", "audio/ogg", "AAAA", "html")
+        second = core.handle_voice("telegram", "9", "audio/ogg", "AAAA", "html")
+    assert first[-1] == "5,36 %."
+    assert second == [core.QUOTA_REACHED.format(n=1)]
+    transcribe.assert_called_once()  # nothing transcribed for the refused message
+    ask.assert_called_once()
+
+
+def test_voice_message_counts_once_against_the_quota(fake_redis):
+    heard = {"text": "Quel est le taux légal ?", "translation_fr": ""}
+    with (
+        patch("rag.generation.audio.transcribe_audio", return_value=heard),
+        patch.object(core, "_ask", return_value=core.Answer("5,36 %.", [])),
+    ):
+        core.handle_voice("whatsapp", "228900", "audio/ogg", "AAAA", "whatsapp")
+    assert fake_redis.kv[core._quota_key("whatsapp", "228900")] == "1"
+
+
+def test_failed_transcriptions_use_the_quota_too(fake_redis):
+    """Each one is a paid model call: they cannot be free and unlimited."""
+    with (
+        patch("rag.generation.audio.transcribe_audio", side_effect=RuntimeError("bad audio")),
+        patch.object(core, "DAILY_LIMIT", 2),
+    ):
+        replies = [
+            core.handle_voice("telegram", "5", "audio/ogg", "AAAA", "html") for _ in range(3)
+        ]
+    assert replies == [[core.VOICE_FAILED], [core.VOICE_FAILED], [core.QUOTA_REACHED.format(n=2)]]
+
+
+def test_quota_reached_does_not_count(fake_redis):
+    with patch.object(core, "DAILY_LIMIT", 1):
+        assert core.quota_reached("telegram", "7") is False
+        assert core.quota_reached("telegram", "7") is False  # asking is free
+        assert core._within_quota("telegram", "7") is True
+        assert core.quota_reached("telegram", "7") is True
+    with patch.object(core, "_redis", side_effect=ConnectionError("down")):
+        assert core.quota_reached("telegram", "7") is False  # fail open
+
+
+def test_telegram_does_not_download_voice_once_the_quota_is_reached(fake_redis):
+    update = {"update_id": 77, "message": {"chat": {"id": 7}, "voice": {"file_id": "F1"}}}
+    with (
+        patch.object(core, "DAILY_LIMIT", 0),
+        patch.object(telegram, "_call", return_value={"ok": True}),
+        patch.object(telegram, "_download_voice") as download,
+        patch.object(telegram, "send") as send,
+        patch.object(core, "handle_voice") as handle_voice,
+    ):
+        telegram.process_update(update)
+    download.assert_not_called()
+    handle_voice.assert_not_called()
+    send.assert_called_once_with(7, [core.QUOTA_REACHED.format(n=0)])
+
+
+def test_whatsapp_does_not_download_audio_once_the_quota_is_reached(fake_redis):
+    message = {"from": "22890000000", "id": "wamid.9", "type": "audio", "audio": {"id": "M1"}}
+    with (
+        patch.object(core, "DAILY_LIMIT", 0),
+        patch.object(whatsapp, "_download_media") as download,
+        patch.object(whatsapp, "send") as send,
+    ):
+        whatsapp.process_message(message)
+    download.assert_not_called()
+    send.assert_called_once_with("22890000000", [core.QUOTA_REACHED.format(n=0)])
+
+
+# ── Links in Telegram answers ────────────────────────────────────────────────
+
+
+def test_links_to_unknown_sites_are_printed_not_hidden_behind_a_label():
+    html_text = core.to_telegram_html(
+        "[Payer ma taxe ici](https://otr-paiement.example/pay?a=1&b=2)"
+    )
+    assert "<a " not in html_text
+    assert html_text == "Payer ma taxe ici (https://otr-paiement.example/pay?a=1&amp;b=2)"
+
+
+def test_links_to_cited_sources_and_trusted_sites_stay_clickable():
+    cited = core.source_hosts([{"url": "https://www.lomeinfos.com/article-1"}, {"url": None}])
+    assert cited == {"lomeinfos.com"}
+    assert core.to_telegram_html("[Article](https://lomeinfos.com/article-2)", cited) == (
+        '<a href="https://lomeinfos.com/article-2">Article</a>'
+    )
+    # Not cited for this answer, not on the list: plain text.
+    assert "<a " not in core.to_telegram_html("[Article](https://lomeinfos.com/article-2)")
+    for url in (
+        "https://service-public.gouv.tg/demarche/12",
+        "https://www.otr.tg/index.php",
+        "https://e-services.otr.tg/login",
+        "https://togolm.com/contribute",
+    ):
+        assert core.to_telegram_html(f"[Lien]({url})") == f'<a href="{url}">Lien</a>'
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://jo.gouv.tg.evil.example/decret",  # trusted name as a prefix
+        "https://jo.gouv.tg@evil.example/decret",  # trusted name as user info
+        "https://evil.example\\@jo.gouv.tg/decret",  # backslash read as a slash
+        "https://evilotr.tg/decret",  # not a subdomain of otr.tg
+        "https://gouv.tg.example/",
+        "https:///decret",
+    ],
+)
+def test_lookalike_urls_are_not_trusted(url):
+    assert core.link_allowed(url) is False
+    assert "<a " not in core.to_telegram_html(f"[Journal officiel]({url})")
+
+
+def test_link_urls_cannot_break_out_of_the_href():
+    rendered = core.to_telegram_html('[JO](https://jo.gouv.tg/a"onclick="x)')
+    assert rendered == '<a href="https://jo.gouv.tg/a&quot;onclick=&quot;x">JO</a>'
+
+
+def test_rendering_trusts_the_hosts_of_the_answers_own_sources():
+    answer = core.Answer(
+        "Voir [l'article](https://lomeinfos.com/a) et [ce site](https://ailleurs.example/b).",
+        [{"title": "Lomé Infos", "url": "https://lomeinfos.com/a"}],
+    )
+    (message,) = core.render(answer, "html")
+    assert '<a href="https://lomeinfos.com/a">l\'article</a>' in message
+    assert "ce site (https://ailleurs.example/b)" in message

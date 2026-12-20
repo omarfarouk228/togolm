@@ -19,10 +19,13 @@ import logging
 import os
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import redis
 
+from api.app.core import redis as shared_redis
 from api.app.features.query.querylog import log_query
 from api.app.features.query.schemas import HistoryMessage, QueryRequest
 
@@ -59,15 +62,42 @@ FAILURE = "Désolé, je n'ai pas pu répondre pour le moment. Réessayez dans qu
 VOICE_FAILED = "Je n'ai pas compris ce message vocal. Pouvez-vous l'écrire ou le réenregistrer ?"
 TOO_SHORT = "Pouvez-vous préciser votre question ?"
 
-_client: redis.Redis | None = None
+# Hosts a clickable link may point to besides the sources cited for the answer
+# (every *.gouv.tg host is accepted too). These are the sites the corpus is
+# collected from: a link label is model output, which a retrieved page or the
+# user's own message can steer, so "[Payer ici](https://anything)" must not
+# become a clean-looking link in a chat. Other URLs are printed in full.
+TRUSTED_LINK_HOSTS = frozenset(
+    {
+        "togolm.com",
+        "assemblee-nationale.tg",
+        "cour-constitutionnelle.tg",
+        "otr.tg",
+        "cfe.tg",
+        "inseed.tg",
+        "cnss.tg",
+        "inam.tg",
+        "ceet.tg",
+        "tde.tg",
+        "haac.tg",
+        "arcep.tg",
+        "atop.tg",
+        "univ-lome.tg",
+        "ul.tg",
+        "investirautogo.tg",
+        "togo-port.net",
+        "anpetogo.org",
+        "republicoftogo.com",
+        "agencetogopresse.com",
+        "togofirst.com",
+        "ohada.org",
+    }
+)
 
 
 def _redis() -> redis.Redis:
-    global _client
-    if _client is None:
-        url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
-        _client = redis.from_url(url, decode_responses=True, socket_timeout=2)
-    return _client
+    """The process-wide client (api.app.core.redis): connect and read timeouts."""
+    return shared_redis.get_redis()
 
 
 def _key(channel: str, user_id: str, name: str) -> str:
@@ -124,8 +154,22 @@ def _reset(channel: str, user_id: str) -> None:
         pass
 
 
+def _quota_key(channel: str, user_id: str) -> str:
+    return _key(channel, user_id, f"day:{datetime.date.today().isoformat()}")
+
+
+def quota_reached(channel: str, user_id: str) -> bool:
+    """Whether today's quota is already used up, without counting anything.
+    For the channels, before they download a voice message."""
+    try:
+        return int(_redis().get(_quota_key(channel, user_id)) or 0) >= DAILY_LIMIT
+    except Exception:
+        return False
+
+
 def _within_quota(channel: str, user_id: str) -> bool:
-    key = _key(channel, user_id, f"day:{datetime.date.today().isoformat()}")
+    """Count one question; False once the daily quota is exceeded."""
+    key = _quota_key(channel, user_id)
     try:
         pipe = _redis().pipeline()
         pipe.incr(key)
@@ -180,14 +224,56 @@ def _split(text: str) -> list[str]:
     return parts
 
 
-def to_telegram_html(markdown: str) -> str:
-    """The model's Markdown as the HTML subset Telegram renders."""
+def _link_host(url: str) -> str:
+    """Lower-case host of an http(s) URL without "www.", '' when it has none
+    or when the URL is written to look like another host."""
+    if "\\" in url:  # browsers read "\" as "/": evil.com\@jo.gouv.tg is evil.com
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https"):
+        return ""
+    return (parts.hostname or "").lower().removeprefix("www.")
+
+
+def link_allowed(url: str, cited_hosts: Iterable[str] = ()) -> bool:
+    """True when `url` points to a source cited for the answer (exact host) or
+    to a trusted site (TRUSTED_LINK_HOSTS and their subdomains, *.gouv.tg)."""
+    host = _link_host(url)
+    if not host:
+        return False
+    if host in cited_hosts or host.endswith(".gouv.tg"):
+        return True
+    return any(host == h or host.endswith("." + h) for h in TRUSTED_LINK_HOSTS)
+
+
+def source_hosts(sources: list[dict]) -> set[str]:
+    return {h for h in (_link_host(s.get("url") or "") for s in sources) if h}
+
+
+def to_telegram_html(markdown: str, cited_hosts: Iterable[str] = ()) -> str:
+    """The model's Markdown as the HTML subset Telegram renders.
+
+    A Markdown link becomes a clickable link only when link_allowed() accepts
+    its URL; otherwise the label is followed by the URL in full, so nobody
+    taps a friendly label that leads somewhere else."""
+    cited = set(cited_hosts)
+
+    def link(match: re.Match) -> str:
+        label, escaped_url = match.group(1), match.group(2)
+        url = html.unescape(escaped_url)
+        if link_allowed(url, cited):
+            return f'<a href="{html.escape(url)}">{label}</a>'
+        return escaped_url if label.strip() == escaped_url else f"{label} ({escaped_url})"
+
     text = html.escape(markdown, quote=False)
     text = re.sub(r"^#{1,6}\s*(.+)$", r"<b>\1</b>", text, flags=re.MULTILINE)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<i>\1</i>", text)
     text = re.sub(r"^\s*[*-]\s+", "• ", text, flags=re.MULTILINE)
-    text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', text)
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", link, text)
     return text
 
 
@@ -202,7 +288,10 @@ def to_whatsapp(markdown: str) -> str:
 
 def render(answer: Answer, style: str) -> list[str]:
     """Messages to send for an answer: the text, then up to 3 sources."""
-    body = to_telegram_html(answer.text) if style == "html" else to_whatsapp(answer.text)
+    if style == "html":
+        body = to_telegram_html(answer.text, source_hosts(answer.sources))
+    else:
+        body = to_whatsapp(answer.text)
     if answer.sources:
         lines = []
         for s in answer.sources[:3]:
@@ -306,15 +395,21 @@ def _ask(channel: str, user_id: str, question: str, translated: bool = False) ->
 
 
 def handle_text(
-    channel: str, user_id: str, text: str, style: str, translated: bool = False
+    channel: str,
+    user_id: str,
+    text: str,
+    style: str,
+    translated: bool = False,
+    counted: bool = False,
 ) -> list[str]:
-    """Replies (already formatted for the channel) to a text message."""
+    """Replies (already formatted for the channel) to a text message.
+    `counted`: the caller already took this question from the daily quota."""
     reply = _command(channel, user_id, text)
     if reply is not None:
         return [to_telegram_html(reply) if style == "html" else to_whatsapp(reply)]
     if len(text.strip()) < 3:
         return [TOO_SHORT]
-    if not _within_quota(channel, user_id):
+    if not counted and not _within_quota(channel, user_id):
         return [QUOTA_REACHED.format(n=DAILY_LIMIT)]
     try:
         return render(_ask(channel, user_id, text.strip()[:4000], translated), style)
@@ -326,9 +421,14 @@ def handle_text(
 def handle_voice(
     channel: str, user_id: str, mime_type: str, data_b64: str, style: str
 ) -> list[str]:
-    """Transcribe a voice message (French, Éwé, Kabiyè), then answer it."""
+    """Transcribe a voice message (French, Éwé, Kabiyè), then answer it.
+
+    The daily quota is taken first: transcription is a paid model call, and it
+    used to run for every voice message, quota or not."""
     from rag.generation.audio import transcribe_audio
 
+    if not _within_quota(channel, user_id):
+        return [QUOTA_REACHED.format(n=DAILY_LIMIT)]
     language = get_language(channel, user_id)
     try:
         heard = transcribe_audio(mime_type, data_b64, language)
@@ -345,4 +445,7 @@ def handle_voice(
     # ("Mbenade, le fonyo de ma") into "fonio", the cereal, and the answer
     # came with articles about it. The answer stays in the chosen language.
     question = (heard.get("translation_fr") or "").strip() or text
-    return [echo, *handle_text(channel, user_id, question, style, translated=question != text)]
+    return [
+        echo,
+        *handle_text(channel, user_id, question, style, translated=question != text, counted=True),
+    ]

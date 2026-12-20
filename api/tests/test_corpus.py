@@ -212,3 +212,146 @@ def test_recent_documents_respects_limit():
 def test_recent_documents_rejects_limit_over_max():
     response = client.get("/v1/documents/recent?limit=999")
     assert response.status_code == 422
+
+
+# ── Caching of the public read endpoints (no database needed) ────────────────
+
+
+def _stats_conn():
+    """A fake connection answering the queries of /v1/stats and /v1/categories."""
+    import datetime
+    from unittest.mock import MagicMock
+
+    conn = MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.fetchone.side_effect = [(5,), (datetime.datetime(2026, 12, 1, 8, 30),)]
+    cur.fetchall.side_effect = [
+        [("fr",), ("ee",)],  # languages
+        [("jo.gouv.tg", 4, 9), ("otr.tg", 1, 0)],  # per source
+        [("legal", 4), ("economy", 1)],  # category counts
+    ]
+    return conn
+
+
+def test_stats_are_computed_once_then_served_from_the_cache():
+    from unittest.mock import patch
+
+    from api.app.features.corpus import router as corpus
+
+    conn = _stats_conn()
+    with (
+        patch.object(corpus, "get_conn", return_value=conn) as get_conn,
+        patch.object(corpus, "chunk_counts", return_value=(12, 9)) as counts,
+    ):
+        first = client.get("/v1/stats")
+        again = [client.get("/v1/stats") for _ in range(4)]
+
+    assert first.status_code == 200
+    assert first.json() == {
+        "total_documents": 5,
+        "total_chunks": 9,  # chunks with an embedding, as before
+        "languages": ["ee", "fr"],
+        "categories": ["legal", "economy"],
+        "sources": [
+            {"source": "jo.gouv.tg", "documents": 4, "chunks": 9},
+            {"source": "otr.tg", "documents": 1, "chunks": 0},
+        ],
+        "last_updated": "2026-12-01T08:30:00",
+        "model_version": "togolm-embed-v1",
+    }
+    assert all(r.json() == first.json() for r in again)
+    # One connection for the statistics, one for the category counts: 5 requests.
+    assert get_conn.call_count == 2
+    counts.assert_called_once()
+    assert first.headers["Cache-Control"] == f"public, max-age={corpus.STATS_MAX_AGE_S}"
+
+
+def test_stats_keep_working_from_the_cache_when_the_database_goes_away():
+    from unittest.mock import patch
+
+    import psycopg2
+
+    from api.app.core import cache
+    from api.app.features.corpus import router as corpus
+
+    with (
+        patch.object(corpus, "get_conn", return_value=_stats_conn()),
+        patch.object(corpus, "chunk_counts", return_value=(12, 9)),
+    ):
+        fresh = client.get("/v1/stats").json()
+    # Expire both entries, then lose the database.
+    for name, (_, value) in list(cache._local.items()):
+        cache._local[name] = (0.0, value)
+    with patch.object(corpus, "get_conn", side_effect=psycopg2.OperationalError("down")):
+        response = client.get("/v1/stats")
+    assert response.status_code == 200
+    assert response.json() == fresh
+
+
+def test_categories_are_cached_and_cacheable():
+    from unittest.mock import MagicMock, patch
+
+    from api.app.features.corpus import router as corpus
+
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchall.return_value = [("health", 3)]
+    with patch.object(corpus, "get_conn", return_value=conn) as get_conn:
+        responses = [client.get("/v1/categories") for _ in range(3)]
+    assert [r.json()["categories"] for r in responses] == [["health"]] * 3
+    assert get_conn.call_count == 1
+    assert responses[0].headers["Cache-Control"].startswith("public, max-age=")
+
+
+def test_recent_documents_are_cached_whatever_the_limit():
+    from unittest.mock import MagicMock, patch
+
+    from api.app.features.corpus import router as corpus
+
+    rows = [
+        (f"id-{n}", "jo.gouv.tg", f"https://jo.gouv.tg/{n}", f"Doc {n}", "legal") for n in range(12)
+    ]
+    conn = MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.fetchall.return_value = rows
+    with patch.object(corpus, "get_conn", return_value=conn) as get_conn:
+        default = client.get("/v1/documents/recent")
+        two = client.get("/v1/documents/recent?limit=2")
+        all_of_them = client.get("/v1/documents/recent?limit=12")
+
+    assert [d["id"] for d in default.json()["documents"]] == [f"id-{n}" for n in range(6)]
+    assert [d["id"] for d in two.json()["documents"]] == ["id-0", "id-1"]
+    assert len(all_of_them.json()["documents"]) == 12
+    assert get_conn.call_count == 1  # one query, at the maximum limit
+    assert cur.execute.call_args.args[1] == (corpus.RECENT_DOCUMENTS_MAX_LIMIT,)
+    assert default.headers["Cache-Control"] == f"public, max-age={corpus.RECENT_MAX_AGE_S}"
+
+
+@pytest.mark.parametrize("path", ["/v1/stats", "/v1/categories", "/v1/documents/recent"])
+def test_public_reads_have_a_per_ip_cap(path, monkeypatch):
+    from unittest.mock import patch
+
+    from api.app.features.corpus import router as corpus
+
+    seen = []
+
+    def refuse(name, identifier, limit, window_s):
+        seen.append((name, identifier, limit, window_s))
+        return False
+
+    monkeypatch.setattr(corpus, "within_limit", refuse)
+    with patch.object(corpus, "get_conn", side_effect=AssertionError("database touched")):
+        response = client.get(path, headers={"X-Real-IP": "41.207.9.9"})
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "60"
+    assert "Cache-Control" not in response.headers
+    assert seen == [("public_read", "41.207.9.9", corpus.PUBLIC_READS_PER_IP_PER_MIN, 60)]
+
+
+def test_public_read_handlers_do_not_run_on_the_event_loop():
+    """They use synchronous psycopg2: as coroutines they froze a whole worker."""
+    import inspect
+
+    from api.app.features.corpus import router as corpus
+
+    for handler in (corpus.corpus_stats, corpus.recent_documents, corpus.list_categories):
+        assert not inspect.iscoroutinefunction(handler)

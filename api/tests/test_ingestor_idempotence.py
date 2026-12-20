@@ -40,14 +40,17 @@ class TestNeedsReindex:
         cur.fetchone.return_value = (5,)
         assert needs_reindex(cur, "doc-1", embed=False) is False
 
-    def test_true_when_some_chunks_missing_embedding(self):
+    def test_false_when_some_chunks_missing_embedding(self):
+        # Missing vectors are the backfill's job. Re-indexing for them deleted
+        # every chunk of the document, including the ones already embedded.
         cur = MagicMock()
-        cur.fetchone.side_effect = [(5,), (2,)]  # total, then missing-embedding count
-        assert needs_reindex(cur, "doc-1", embed=True) is True
+        cur.fetchone.return_value = (5,)
+        assert needs_reindex(cur, "doc-1", embed=True) is False
+        assert cur.execute.call_count == 1  # embeddings are not even looked at
 
     def test_false_when_all_chunks_already_embedded(self):
         cur = MagicMock()
-        cur.fetchone.side_effect = [(5,), (0,)]
+        cur.fetchone.return_value = (5,)
         assert needs_reindex(cur, "doc-1", embed=True) is False
 
 

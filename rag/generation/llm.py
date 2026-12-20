@@ -10,9 +10,13 @@ thinking behaviour. Gemini is the primary provider; Claude
 import logging
 import os
 import time
+from functools import lru_cache
 
+import redis
 from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from rag.generation.claude import claude_available, get_claude_model
 
@@ -56,17 +60,80 @@ _OUTAGE_MARKERS = (
     "timed out",
 )
 
+# The bench is shared between the uvicorn workers through Redis, so one
+# worker's timeout spares the others; this variable is the per-process copy,
+# and the only state when Redis is unreachable.
 _primary_down_until = 0.0
+
+_COOLDOWN_KEY = "togolm:gen:primary_down"
+# The cooldown is read two or three times per question: Redis must never slow
+# an answer down. Short socket timeouts, and after a failure Redis is left
+# alone for a while (the in-process variable takes over).
+_REDIS_TIMEOUT_S = 0.3
+_REDIS_RETRY_S = 30.0
+# How long a "not benched" answer from Redis is trusted before asking again.
+_REDIS_RECHECK_S = 2.0
+_redis_client: redis.Redis | None = None
+_redis_skip_until = 0.0
+_redis_checked_at = 0.0
+
+
+def _redis() -> redis.Redis:
+    """Redis client, same URL convention as rag.generation.health."""
+    global _redis_client
+    if _redis_client is None:
+        url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
+        _redis_client = redis.from_url(
+            url,
+            decode_responses=True,
+            socket_timeout=_REDIS_TIMEOUT_S,
+            socket_connect_timeout=_REDIS_TIMEOUT_S,
+            retry=Retry(NoBackoff(), 0),  # one attempt: the bench fails open
+        )
+    return _redis_client
+
+
+def _shared_cooldown(call):
+    """Run a Redis call for the shared bench; None when Redis is unreachable."""
+    global _redis_skip_until
+    if time.monotonic() < _redis_skip_until:
+        return None
+    try:
+        return call(_redis())
+    except Exception:
+        _redis_skip_until = time.monotonic() + _REDIS_RETRY_S
+        return None
 
 
 def primary_in_cooldown() -> bool:
-    """True while the primary model is benched after an outage-like failure."""
-    return time.monotonic() < _primary_down_until
+    """True while the primary model is benched after an outage-like failure.
+
+    Benched by this process, or by another worker (Redis key with a TTL equal
+    to the remaining bench). Without Redis only this process's own failures count.
+    """
+    global _primary_down_until, _redis_checked_at
+    now = time.monotonic()
+    if now < _primary_down_until:
+        return True
+    if now - _redis_checked_at < _REDIS_RECHECK_S:
+        return False
+    remaining_ms = _shared_cooldown(lambda r: r.pttl(_COOLDOWN_KEY))
+    if remaining_ms is None:
+        return False
+    if remaining_ms > 0:
+        # Remember it locally: no further Redis round trip until it expires.
+        _primary_down_until = now + remaining_ms / 1000
+        return True
+    _redis_checked_at = now
+    return False
 
 
 def reset_primary_cooldown() -> None:
-    global _primary_down_until
+    global _primary_down_until, _redis_skip_until, _redis_checked_at
     _primary_down_until = 0.0
+    _redis_skip_until = 0.0
+    _redis_checked_at = 0.0
+    _shared_cooldown(lambda r: r.delete(_COOLDOWN_KEY))
 
 
 def _on_primary_error(run) -> None:
@@ -74,6 +141,10 @@ def _on_primary_error(run) -> None:
     error = str(getattr(run, "error", "") or "")
     if any(marker in error for marker in _OUTAGE_MARKERS):
         _primary_down_until = time.monotonic() + PRIMARY_COOLDOWN_S
+        if PRIMARY_COOLDOWN_S > 0:
+            _shared_cooldown(
+                lambda r: r.set(_COOLDOWN_KEY, "1", px=max(int(PRIMARY_COOLDOWN_S * 1000), 1))
+            )
         logger.warning(
             "Primary Gemini model failed (%s), using the fallback for %.0f s",
             error[:120],
@@ -153,6 +224,35 @@ def use_primary_model() -> bool:
     return not (primary_in_cooldown() and has_distinct_fallback_model())
 
 
+# One client per configuration instead of one per call (two or three calls per
+# question). The key carries every setting that differs between the primary,
+# the fallback and their streaming variants, plus the model name and the API
+# key, so a change in the environment builds a new client. max_output_tokens
+# comes from the request, hence the bound.
+@lru_cache(maxsize=64)
+def _build_chat_model(
+    model_name: str,
+    api_key: str,
+    max_output_tokens: int,
+    thinking_budget: int,
+    streaming: bool,
+    max_retries: int,
+    timeout: float,
+) -> ChatGoogleGenerativeAI:
+    return ChatGoogleGenerativeAI(
+        model=model_name,
+        google_api_key=api_key,
+        max_output_tokens=max_output_tokens,
+        streaming=streaming,
+        max_retries=max_retries,
+        timeout=timeout,
+        # Thinking left on draws from the same max_output_tokens ceiling as the
+        # visible answer and can cut it off mid-sentence on context-heavy
+        # requests, so it is kept off by default.
+        **thinking_settings(model_name, thinking_budget),
+    )
+
+
 def get_chat_model(
     *,
     max_output_tokens: int,
@@ -160,12 +260,13 @@ def get_chat_model(
     streaming: bool = False,
     use_fallback_model: bool = False,
 ) -> ChatGoogleGenerativeAI:
-    """Build a single configured Gemini chat model (no automatic fallback).
+    """Return a configured Gemini chat model (no automatic fallback).
 
     The model name is read from GEMINI_MODEL (or GEMINI_FALLBACK_MODEL when
-    use_fallback_model=True) on every call — not frozen at import time — so
+    use_fallback_model=True) on every call, not frozen at import time, so
     ops can swap either via the environment without a redeploy, and tests can
-    monkeypatch per-case. Most callers should use get_chat_model_with_fallback
+    monkeypatch per-case. The client itself is memoized per configuration (see
+    _build_chat_model). Most callers should use get_chat_model_with_fallback
     instead; this one exists for call sites that need chat-model-specific
     methods (e.g. with_structured_output) and build their own fallback chain
     manually (see route_query).
@@ -175,23 +276,19 @@ def get_chat_model(
     from the answer.
     """
     model_name = _fallback_model_name() if use_fallback_model else _primary_model_name()
-    kwargs: dict = {
-        "model": model_name,
-        "google_api_key": os.environ["GEMINI_API_KEY"],
-        "max_output_tokens": max_output_tokens,
-        "streaming": streaming,
+    return _build_chat_model(
+        model_name,
+        os.environ["GEMINI_API_KEY"],
+        max_output_tokens,
+        thinking_budget,
+        streaming,
         # The client retried 6 times by default: during the credit outages a
         # failing call took 40-60 s before any fallback ran, past the
         # frontend's 25 s stall timeout. Fail fast and let the chain move on.
         # The primary gets no retry and a shorter timeout (see PRIMARY_TIMEOUT_S).
-        "max_retries": 1 if use_fallback_model else 0,
-        "timeout": _timeout_s(use_fallback_model, streaming),
-        # Thinking left on draws from the same max_output_tokens ceiling as the
-        # visible answer and can cut it off mid-sentence on context-heavy
-        # requests, so it is kept off by default.
-        **thinking_settings(model_name, thinking_budget),
-    }
-    return ChatGoogleGenerativeAI(**kwargs)
+        1 if use_fallback_model else 0,
+        _timeout_s(use_fallback_model, streaming),
+    )
 
 
 def get_chat_model_with_fallback(

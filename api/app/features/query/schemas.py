@@ -12,9 +12,22 @@ def normalize_language(v: str | None) -> str:
     return base if base in SUPPORTED_LANGUAGES else "fr"
 
 
+# Same bound as QueryRequest.question. The chat site sends past assistant
+# answers back as history and an answer can be longer than this (up to 4096
+# output tokens), so a longer message is cut, not rejected: rejecting would
+# break real conversations, and generation reads at most the first 400
+# characters of a history message anyway (rag.generation.chains).
+MAX_HISTORY_CONTENT_CHARS = 4000
+
+
 class HistoryMessage(BaseModel):
-    role: str  # "user" or "assistant"
+    role: str = Field(..., max_length=20)  # "user" or "assistant"
     content: str
+
+    @field_validator("content")
+    @classmethod
+    def _bound_content(cls, value: str) -> str:
+        return value[:MAX_HISTORY_CONTENT_CHARS]
 
 
 # ~5.3M base64 chars ≈ 4MB raw image. Callers should downscale/compress client-side
@@ -46,7 +59,7 @@ class QueryRequest(BaseModel):
     # No Field(min_length=...) here: the minimum is conditional on whether an image
     # is attached (see _validate_question below), so it can't be a static constraint.
     question: str = Field(..., max_length=4000)
-    category: str | None = None
+    category: str | None = Field(None, max_length=64)
     language: str = "fr"
     max_tokens: int = Field(3000, ge=50, le=4096)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=20)
@@ -83,8 +96,10 @@ class QueryResponse(BaseModel):
 
 
 class EmbedRequest(BaseModel):
+    # One text per call, capped at what the canonical embedder reads
+    # (rag.indexation.embedder.MAX_EMBED_CHARS).
     text: str = Field(..., min_length=1, max_length=8000)
-    model: str = "togolm-embed-v1"
+    model: str = Field("togolm-embed-v1", max_length=64)
 
 
 class EmbedResponse(BaseModel):

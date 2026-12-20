@@ -13,6 +13,7 @@ import redis
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, EmailStr, Field
 
+from api.app.core import redis as shared_redis
 from api.app.core.auth import APIKeyRecord, get_api_key
 from api.app.core.rate_limit import PLAN_QUOTAS, _get_client_ip, within_limit
 from db import get_conn
@@ -31,8 +32,7 @@ def _hash_key(key: str) -> str:
 
 
 def _get_redis() -> redis.Redis:
-    url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
-    return redis.from_url(url, decode_responses=True)
+    return shared_redis.get_redis()
 
 
 def _redis_usage(plan: str, key_id: str) -> int:

@@ -9,9 +9,11 @@ Currently covers:
   - securite.gouv.tg    (security — public safety, civil protection)
 
 All sites expose XML sitemaps at /wp-sitemap.xml with post and documentation sub-sitemaps.
-Content lives in plain <p> tags across the page (no wrapping <article> element).
+Content lives in plain <p> tags, read from the article container when the page
+has one and never from its comment section (see _extract_text).
 """
 
+import os
 import re
 
 import scrapy
@@ -181,6 +183,10 @@ SITES = [
 # types (projects, documentation...), not taxonomies, authors or media.
 SITEMAP_INDEX_SKIP = re.compile(
     r"(category|tag|author|attachment|format|elementor|e-landing|ae_global|wpforms|"
+    # Theme demo content left on tde.tg: LearnPress sample courses and
+    # lessons (lorem ipsum, thousands of spam comments), shop products,
+    # header/footer builder blocks.
+    r"lp_[a-z]+|edura_[a-z_]+|product|"
     r"product_cat|portfolio_cat|local)-?sitemap|sitemap-(taxonomies|users)",
     re.IGNORECASE,
 )
@@ -196,6 +202,38 @@ EXCLUDED_PATHS = [
     "/wp-admin/",
     "/#",
 ]
+
+# Comment sections are never content. Eight tde.tg pages were ingested with up
+# to 820,847 words each: 3,700 spam comments per page, collected because every
+# <p> of the page was read.
+COMMENT_AREAS = (
+    "#comments, #respond, #disqus_thread, #wpdcom, .comments-area, .comments-wrap,"
+    " .th-comments-wrap, .post-comments, .comment-list, .commentlist, li.comment,"
+    " .comment-respond, .comment-form"
+)
+
+# Where the article text lives, most specific first. Off by default
+# (CRAWL_CONTENT_CONTAINERS=1 turns it on): narrowing the text to a container
+# changes the stored content of pages already ingested (footer and sidebar
+# paragraphs disappear), so their chunks are rebuilt and re-embedded. With the
+# embedding quota at 1,000 chunks a day that would cost weeks of backlog;
+# enable it once the quota allows a re-embed of the ministry sources.
+USE_CONTENT_CONTAINERS = os.getenv("CRAWL_CONTENT_CONTAINERS", "0") == "1"
+CONTENT_CONTAINERS = (
+    ".elementor-widget-theme-post-content",
+    ".entry-content",
+    ".post-content",
+    "article",
+    "main",
+    "#content",
+)
+
+MIN_WORDS = 20
+# A container is trusted only if it holds at least this share of the page's
+# paragraph text. Several of these Elementor sites keep the article in plain
+# <p> tags outside any container: a small matching block (an intro, a related
+# post card) must not replace the whole article.
+CONTAINER_MIN_SHARE = 0.5
 
 # Slug must be at least 10 chars (digits allowed at start for year-prefixed URLs like /2017-la-...)
 SLUG_RE = re.compile(r"/[a-z0-9][a-z0-9\-]{8,}/?$")
@@ -260,15 +298,9 @@ class GouvMinistrySpider(BaseTogoSpider):
         if not title or len(title) < 5:
             return
 
-        # Collect all substantial paragraphs from the page
-        paragraphs = [
-            p.strip()
-            for p in response.css("p::text, p *::text").getall()
-            if p.strip() and len(p.strip()) > 20
-        ]
-        raw_content = " ".join(paragraphs)
+        raw_content = self._extract_text(response)
 
-        if not raw_content or len(raw_content.split()) < 20:
+        if not raw_content or len(raw_content.split()) < MIN_WORDS:
             return
 
         published_at = self.extract_published_at(response)
@@ -286,6 +318,39 @@ class GouvMinistrySpider(BaseTogoSpider):
                 "source_site": site.get("source", ""),
             },
         )
+
+    @staticmethod
+    def _paragraph_text(node) -> str:
+        """Substantial paragraphs under a node, joined."""
+        return " ".join(
+            p.strip()
+            for p in node.css("p::text, p *::text").getall()
+            if p.strip() and len(p.strip()) > 20
+        )
+
+    def _extract_text(self, response) -> str:
+        """Article text: the content container's paragraphs, without comments.
+
+        Comment areas are removed first, whatever happens next. Then, when
+        USE_CONTENT_CONTAINERS is on, the first container that holds a real
+        share of the page's text wins; otherwise, or when none does, every
+        paragraph of the page (minus comments) is kept, as before.
+        """
+        for area in response.css(COMMENT_AREAS):
+            try:
+                area.drop()
+            except Exception:  # already detached with a parent area
+                continue
+        page_text = self._paragraph_text(response)
+        for selector in CONTENT_CONTAINERS if USE_CONTENT_CONTAINERS else ():
+            text = max(
+                (self._paragraph_text(node) for node in response.css(selector)),
+                key=len,
+                default="",
+            )
+            if len(text.split()) >= MIN_WORDS and len(text) >= CONTAINER_MIN_SHARE * len(page_text):
+                return text
+        return page_text
 
     def _site_for_url(self, url: str) -> dict | None:
         for site in SITES:
