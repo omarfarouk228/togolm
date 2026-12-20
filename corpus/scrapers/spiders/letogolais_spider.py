@@ -59,13 +59,15 @@ class LetogolaisSpider(BaseTogoSpider):
     }
 
     def parse(self, response):
+        articles = []
         for href in response.css("a::attr(href)").getall():
             url = urljoin(response.url, href)
             if self._is_article_url(url):
+                articles.append(url)
                 yield scrapy.Request(url, callback=self.parse_article, priority=10)
 
         next_page = response.css("a.next::attr(href), a[rel='next']::attr(href)").get()
-        if next_page:
+        if next_page and self.should_paginate(articles):
             yield scrapy.Request(urljoin(response.url, next_page), callback=self.parse)
 
     def parse_article(self, response):

@@ -83,7 +83,7 @@ class PresidenceSpider(BaseTogoSpider):
                 articles_found.append(url)
                 yield scrapy.Request(url, callback=self.parse_article, priority=10)
 
-        if not articles_found:
+        if not articles_found or not self.should_paginate(articles_found):
             return
 
         # WordPress /page/N/ numbered pagination — the site has no a.next or rel=next links

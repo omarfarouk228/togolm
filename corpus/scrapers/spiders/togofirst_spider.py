@@ -80,12 +80,16 @@ class TogofirstSpider(BaseTogoSpider):
             return
 
         # Category listing — follow article links
+        articles = []
         for href in response.css("a::attr(href)").getall():
             url = urljoin(response.url, href)
             if self._is_article_url(url):
+                articles.append(url)
                 yield scrapy.Request(url, callback=self.parse_article, priority=10)
 
         # Pagination (Joomla style: ?start=N)
+        if not self.should_paginate(articles):
+            return
         next_links = response.css(
             "a.pagenav::attr(href), li.next a::attr(href), .pagination a::attr(href)"
         ).getall()

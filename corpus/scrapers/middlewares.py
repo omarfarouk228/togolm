@@ -46,6 +46,8 @@ class SkipKnownUrlsMiddleware:
     22k articles). With SKIP_KNOWN_URLS enabled (corpus.tasks sets it for news
     spiders), article URLs already in the documents table are never fetched
     again; listing and sitemap pages still are, so new articles are found.
+    The same set is handed to the spider (``spider.known_urls``) so it stops
+    paginating through listings once a page holds no unknown article.
     Published news articles rarely change, and the weekly full crawl of other
     sources is unaffected.
     """
@@ -71,6 +73,10 @@ class SkipKnownUrlsMiddleware:
         except Exception as e:  # DB unreachable: crawl everything, as before
             spider.logger.warning("SkipKnownUrls disabled, could not load URLs: %s", e)
             self.known = set()
+        else:
+            # Shared with the spider so listing pagination can stop at the
+            # first page with nothing new (BaseTogoSpider.should_paginate).
+            spider.known_urls = self.known
         spider.logger.info("SkipKnownUrls: %d known URLs for %s", len(self.known), source)
 
     def spider_closed(self, spider):
