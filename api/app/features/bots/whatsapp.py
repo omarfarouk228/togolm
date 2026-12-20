@@ -77,6 +77,28 @@ def send(to: str, texts: list[str]) -> bool:
     return all(sent)
 
 
+def send_audio(to: str, audio: bytes) -> bool:
+    """Upload an MP3 to Meta, then send it."""
+    response = httpx.post(
+        f"{GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/media",
+        headers=_headers(),
+        data={"messaging_product": "whatsapp", "type": "audio/mpeg"},
+        files={"file": ("togolm.mp3", audio, "audio/mpeg")},
+        timeout=60,
+    )
+    if response.status_code >= 400:
+        logger.error("WhatsApp audio refused (%s): %s", response.status_code, response.text[:500])
+        return False
+    return _post_message(
+        {
+            "messaging_product": "whatsapp",
+            "to": to,
+            "type": "audio",
+            "audio": {"id": response.json()["id"]},
+        }
+    )
+
+
 def _open_window(user_id: str) -> None:
     try:
         core._redis().set(core._key("whatsapp", user_id, "window"), 1, ex=WINDOW_S)
@@ -168,6 +190,7 @@ def process_message(message: dict) -> None:
         return
     _open_window(sender)
     acknowledge(message.get("id", ""))
+    answers: list[core.Answer] = []  # filled for a voice message: read aloud too
     try:
         if message.get("type") == "text":
             replies = core.handle_text(
@@ -180,7 +203,12 @@ def process_message(message: dict) -> None:
             media = _download_media((message.get("audio") or {}).get("id", ""))
             replies = (
                 core.handle_voice(
-                    "whatsapp", sender, media[1], base64.b64encode(media[0]).decode(), "whatsapp"
+                    "whatsapp",
+                    sender,
+                    media[1],
+                    base64.b64encode(media[0]).decode(),
+                    "whatsapp",
+                    answers,
                 )
                 if media
                 else [core.VOICE_FAILED]
@@ -190,6 +218,9 @@ def process_message(message: dict) -> None:
         else:
             replies = [core.to_whatsapp(core.WELCOME)]
         send(sender, replies)
+        for answer in answers:
+            if spoken := core.spoken_answer(answer):
+                send_audio(sender, spoken)
     except Exception:
         logger.exception("WhatsApp message failed")
 

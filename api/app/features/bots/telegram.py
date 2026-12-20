@@ -50,6 +50,17 @@ def send(chat_id: int, texts: list[str]) -> None:
             _call("sendMessage", chat_id=chat_id, text=text)
 
 
+def send_voice(chat_id: int, audio: bytes) -> None:
+    response = httpx.post(
+        f"{API}/bot{_token()}/sendVoice",
+        data={"chat_id": chat_id},
+        files={"voice": ("togolm.mp3", audio, "audio/mpeg")},
+        timeout=60,
+    )
+    if response.status_code >= 400:
+        logger.error("Telegram voice refused (%s): %s", response.status_code, response.text[:300])
+
+
 def _download_voice(file_id: str) -> bytes | None:
     info = _call("getFile", file_id=file_id).get("result") or {}
     if not info.get("file_path") or info.get("file_size", 0) > MAX_VOICE_BYTES:
@@ -64,6 +75,7 @@ def process_update(update: dict) -> None:
     if not chat_id or not core.first_delivery("telegram", str(update.get("update_id"))):
         return
     user_id = str(chat_id)
+    answers: list[core.Answer] = []  # filled for a voice message: read aloud too
     try:
         _call("sendChatAction", chat_id=chat_id, action="typing")
         voice = message.get("voice") or message.get("audio")
@@ -79,6 +91,7 @@ def process_update(update: dict) -> None:
                     voice.get("mime_type") or "audio/ogg",
                     base64.b64encode(audio).decode(),
                     "html",
+                    answers,
                 )
                 if audio
                 else [core.VOICE_FAILED]
@@ -88,6 +101,10 @@ def process_update(update: dict) -> None:
         else:
             replies = [core.WELCOME]
         send(chat_id, replies)
+        for answer in answers:
+            _call("sendChatAction", chat_id=chat_id, action="record_voice")
+            if spoken := core.spoken_answer(answer):
+                send_voice(chat_id, spoken)
     except Exception:
         logger.exception("Telegram update failed")
 

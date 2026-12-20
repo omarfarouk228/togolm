@@ -24,6 +24,7 @@ dependencies = [
     "python-dotenv>=1.0",
     # AI
     "google-genai>=2.3.0",
+    "lameenc>=1.7",  # MP3 encoding of spoken answers
     "langchain>=1.0,<2.0",
     "langchain-core>=1.0,<2.0",
     "langchain-google-genai>=4.2,<5.0",
