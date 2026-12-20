@@ -15,7 +15,9 @@ import wave
 
 import httpx
 
-GEMINI_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
+# Lite first: measured on 2026-12-20, it read French as faithfully as the
+# larger model (round trip 0.97) in 3.3 s instead of 5.6 s.
+GEMINI_MODELS = ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts")
 GEMINI_VOICE = os.getenv("GEMINI_TTS_VOICE", "Kore")
 GEMINI_TIMEOUT_MS = 40_000
 YODI_URL = os.getenv("YODI_API_URL", "https://api.yodi.tg/v1").rstrip("/")
@@ -23,7 +25,8 @@ YODI_LANGUAGES = {"ee": "ewe_Latn", "kbp": "kbp_Latn"}
 # Yodi speaks one passage per call: short ones are read more accurately.
 YODI_PASSAGE_CHARS = 220
 
-MAX_SPOKEN_CHARS = 600
+# About 25 seconds of speech: the first click on "Listen" waits for all of it.
+MAX_SPOKEN_CHARS = 450
 MP3_BITRATE = 48
 
 
