@@ -237,19 +237,18 @@ def _migration_013():
     return module
 
 
-def test_migration_filters_comment_spam_pages_only(conn, monkeypatch):
+def test_migration_filters_the_theme_demo_pages_only(conn, monkeypatch):
     migration = _migration_013()
-    russian = "Купить диплом недорого с доставкой по всей России "
-    french = "Le ministère informe les usagers de la nouvelle procédure "
+    text = "Le ministère informe les usagers de la nouvelle procédure " * 5
 
-    def insert(cur, url, text, words):
+    def insert(cur, source, url):
         cur.execute(
             """
             INSERT INTO documents
                 (source, url, title, raw_content, clean_content, word_count, status)
-            VALUES ('example.tg', %s, 'Page', %s, %s, %s, 'active') RETURNING id
+            VALUES (%s, %s, 'Page', %s, %s, 45, 'active') RETURNING id
             """,
-            (url, text, text, words),
+            (source, url, text, text),
         )
         doc_id = cur.fetchone()[0]
         cur.execute(
@@ -261,10 +260,11 @@ def test_migration_filters_comment_spam_pages_only(conn, monkeypatch):
 
     tag = uuid.uuid4()
     with conn.cursor() as cur:
-        spam = insert(cur, f"https://example.tg/course/{tag}", french + russian * 50, 20_000)
-        long_french = insert(cur, f"https://example.tg/long/{tag}", french * 50, 20_000)
-        russian_pdf = insert(cur, f"https://example.tg/{tag}.pdf", russian * 50, 20_000)
-        short_russian = insert(cur, f"https://example.tg/short/{tag}", russian * 50, 500)
+        course = insert(cur, "tde.tg", f"https://www.tde.tg/courses/{tag}/")
+        product = insert(cur, "tde.tg", f"https://www.tde.tg/produit/{tag}/")
+        real_page = insert(cur, "tde.tg", f"https://www.tde.tg/infos-facturation-{tag}/")
+        news = insert(cur, "tde.tg", f"https://www.tde.tg/2026/04/{tag}/")
+        other_site = insert(cur, "example.tg", f"https://example.tg/courses/{tag}/")
 
         def run_data_fix(sql):
             # The column already exists; ALTER TABLE would lock the table for the test.
@@ -283,7 +283,8 @@ def test_migration_filters_comment_spam_pages_only(conn, monkeypatch):
             )
             return cur.fetchone()
 
-        assert state(spam) == ("filtered", "comment_spam_non_latin", 0)
-        assert state(long_french) == ("active", None, 2)
-        assert state(russian_pdf) == ("active", None, 2)
-        assert state(short_russian) == ("active", None, 2)
+        assert state(course) == ("filtered", "theme_demo_comment_spam", 0)
+        assert state(product) == ("filtered", "theme_demo_comment_spam", 0)
+        assert state(real_page) == ("active", None, 2)
+        assert state(news) == ("active", None, 2)
+        assert state(other_site) == ("active", None, 2)

@@ -11,17 +11,23 @@ Create Date: 2026-12-20 00:00:00.000000
    md5(clean_content) computed on the spot, and get their hash at the next
    ingest (rag.indexation.ingestor.fetch_existing_state).
 
-2. Data fix. A few web pages were ingested with tens of thousands of spam
-   comments in Russian (one page: 820,847 words, 15,488 chunks; 33,918 chunks
-   waiting for an embedding in total). They are set to status 'filtered',
-   which every reader already excludes (retrieval, public endpoints and admin
-   counts all require status = 'active'), and their chunks are deleted. The
-   ingestion guards (rag.indexation.guards) keep such pages out from now on.
+2. Data fix. tde.tg (Societe Togolaise des Eaux) still serves the demo
+   content of its WordPress theme under /courses/ (LearnPress) and /produit/
+   (WooCommerce): lorem-ipsum pages carrying thousands of spam comments, most
+   of them in Russian. In production on 2026-12-20 that was 22 documents and
+   64,021 chunks (one page alone: 820,847 words, 15,488 chunks), 30,103 of
+   them already embedded and therefore searchable, 33,918 waiting for an
+   embedding. They are set to status 'filtered', which every reader already
+   excludes (retrieval, public endpoints and admin counts all require
+   status = 'active'), and their chunks are deleted. The 121 real pages of
+   the site (billing, connection, news) are untouched.
 
-   The criterion is generic, not a list of ids: an active web page (not a
-   PDF) above 15,000 words in which more than 15% of all characters are
-   Cyrillic. Only the handful of pages above the word limit have their text
-   read, so this stays a matter of seconds on the production table.
+   The pages are matched by source and URL prefix, both cheap. A generic
+   test on the text itself (share of Cyrillic characters in pages above
+   15,000 words) was measured at 43 s on the production host, too long for a
+   migration that runs at API start-up. The spider no longer crawls these
+   sections and the ingestion guards (rag.indexation.guards) reject such
+   pages from now on.
 
 The data fix is not reversible: the deleted chunks are not restored by the
 downgrade, which only drops the column. To bring such a page back, set its
@@ -37,46 +43,27 @@ down_revision: str | Sequence[str] | None = "012"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_MAX_HTML_WORDS = 15000
-_MIN_CYRILLIC_SHARE = 0.15
+_DEMO_PAGES = """
+    source = 'tde.tg'
+    AND status = 'active'
+    AND (url LIKE 'https://www.tde.tg/courses/%'
+         OR url LIKE 'https://www.tde.tg/produit/%')
+"""
 
 
 def upgrade() -> None:
     op.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash VARCHAR(32)")
-    # No-op on databases without such pages (dev, CI).
+    # No-op on databases without these pages (dev, CI).
     op.execute(f"""
-        WITH cyrillic AS MATERIALIZED (
-            -- Every character of the Cyrillic block, U+0400 to U+04FF.
-            SELECT string_agg(chr(code), '') AS letters
-            FROM generate_series(1024, 1279) AS code
-        ),
-        candidates AS MATERIALIZED (
-            SELECT id
-            FROM documents
-            WHERE status = 'active'
-              AND word_count > {_MAX_HTML_WORDS}
-              AND url ILIKE 'http%'
-              AND url NOT ILIKE '%.pdf'
-              AND url NOT ILIKE '%.pdf?%'
-        ),
-        spam AS MATERIALIZED (
-            SELECT d.id
-            FROM documents d
-            JOIN candidates c ON c.id = d.id
-            CROSS JOIN cyrillic
-            WHERE length(d.clean_content) > 0
-              AND (length(d.clean_content)
-                   - length(translate(d.clean_content, cyrillic.letters, '')))::float
-                  / length(d.clean_content) > {_MIN_CYRILLIC_SHARE}
-        ),
-        removed AS (
-            DELETE FROM chunks WHERE document_id IN (SELECT id FROM spam)
-        )
+        DELETE FROM chunks
+        WHERE document_id IN (SELECT id FROM documents WHERE {_DEMO_PAGES})
+    """)
+    op.execute(f"""
         UPDATE documents
         SET status = 'filtered',
             metadata = coalesce(metadata, '{{}}'::jsonb)
-                       || '{{"filtered_reason": "comment_spam_non_latin"}}'::jsonb
-        WHERE id IN (SELECT id FROM spam)
+                       || '{{"filtered_reason": "theme_demo_comment_spam"}}'::jsonb
+        WHERE {_DEMO_PAGES}
     """)
 
 

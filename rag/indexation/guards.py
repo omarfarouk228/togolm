@@ -22,7 +22,7 @@ import os
 from urllib.parse import urlparse
 
 MAX_NON_LATIN_RATIO = float(os.getenv("INGEST_MAX_NON_LATIN_RATIO", "0.15"))
-MAX_HTML_WORDS = int(os.getenv("INGEST_MAX_HTML_WORDS", "15000"))
+MAX_HTML_WORDS = int(os.getenv("INGEST_MAX_HTML_WORDS", "60000"))
 MAX_NUMERIC_TOKEN_RATIO = float(os.getenv("INGEST_MAX_NUMERIC_TOKEN_RATIO", "0.5"))
 
 # Below this many letters a ratio means nothing (short notices, tables).

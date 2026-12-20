@@ -13,6 +13,7 @@ Content lives in plain <p> tags, read from the article container when the page
 has one and never from its comment section (see _extract_text).
 """
 
+import os
 import re
 
 import scrapy
@@ -211,7 +212,13 @@ COMMENT_AREAS = (
     " .comment-respond, .comment-form"
 )
 
-# Where the article text lives, most specific first.
+# Where the article text lives, most specific first. Off by default
+# (CRAWL_CONTENT_CONTAINERS=1 turns it on): narrowing the text to a container
+# changes the stored content of pages already ingested (footer and sidebar
+# paragraphs disappear), so their chunks are rebuilt and re-embedded. With the
+# embedding quota at 1,000 chunks a day that would cost weeks of backlog;
+# enable it once the quota allows a re-embed of the ministry sources.
+USE_CONTENT_CONTAINERS = os.getenv("CRAWL_CONTENT_CONTAINERS", "0") == "1"
 CONTENT_CONTAINERS = (
     ".elementor-widget-theme-post-content",
     ".entry-content",
@@ -324,9 +331,10 @@ class GouvMinistrySpider(BaseTogoSpider):
     def _extract_text(self, response) -> str:
         """Article text: the content container's paragraphs, without comments.
 
-        Comment areas are removed first, whatever happens next. Then the first
-        container that holds a real share of the page's text wins; when none
-        does, every paragraph of the page (minus comments) is kept, as before.
+        Comment areas are removed first, whatever happens next. Then, when
+        USE_CONTENT_CONTAINERS is on, the first container that holds a real
+        share of the page's text wins; otherwise, or when none does, every
+        paragraph of the page (minus comments) is kept, as before.
         """
         for area in response.css(COMMENT_AREAS):
             try:
@@ -334,7 +342,7 @@ class GouvMinistrySpider(BaseTogoSpider):
             except Exception:  # already detached with a parent area
                 continue
         page_text = self._paragraph_text(response)
-        for selector in CONTENT_CONTAINERS:
+        for selector in CONTENT_CONTAINERS if USE_CONTENT_CONTAINERS else ():
             text = max(
                 (self._paragraph_text(node) for node in response.css(selector)),
                 key=len,

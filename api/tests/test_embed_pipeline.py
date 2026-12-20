@@ -469,7 +469,7 @@ class TestGuards:
 
     def test_default_thresholds(self):
         assert guards.MAX_NON_LATIN_RATIO == 0.15
-        assert guards.MAX_HTML_WORDS == 15000
+        assert guards.MAX_HTML_WORDS == 60000
         assert guards.MAX_NUMERIC_TOKEN_RATIO == 0.5
         assert ingestor.MAX_HTML_WORDS == guards.MAX_HTML_WORDS
 

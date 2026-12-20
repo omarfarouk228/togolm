@@ -82,6 +82,9 @@ curl -N -X POST http://localhost:8000/v1/query/stream \
 **SSE event stream:**
 
 ```
+data: {"type": "status", "stage": "routing"}
+data: {"type": "status", "stage": "retrieving"}
+data: {"type": "status", "stage": "generating"}
 data: {"type": "chunk", "text": "Pour créer "}
 data: {"type": "chunk", "text": "une entreprise au Togo, "}
 data: {"type": "chunk", "text": "il faut d'abord..."}
@@ -93,6 +96,7 @@ data: [DONE]
 
 | Type | Fields | Description |
 |------|--------|-------------|
+| `status` | `stage: str` | Progress and keep-alive. Sent when a stage starts (`translating`, `analyzing`, `routing`, `rewriting`, `retrieving`, `generating`) and repeated every 10 s while it runs. Clients must ignore event types they do not know |
 | `thinking` | `text: str` | Reasoning tokens (Gemini thinking mode) |
 | `chunk` | `text: str` | Next token(s) of the answer |
 | `sources` | `sources: list`, `latency_ms: int` | Retrieved sources (sent after generation) |

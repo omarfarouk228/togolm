@@ -1,7 +1,7 @@
 """Unpublish chat answers that went to the public review page unmoderated
 
 Revision ID: 014
-Revises: 012
+Revises: 013
 Create Date: 2026-12-20 00:00:00.000000
 
 Every Éwé or Kabiyè question asked in the chat, with its answer, was saved to
@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "014"
-down_revision: str | Sequence[str] | None = "012"
+down_revision: str | Sequence[str] | None = "013"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

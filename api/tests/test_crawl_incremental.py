@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "corpus"))
 
 from scrapers import pipelines, settings  # noqa: E402
 from scrapers.middlewares import SkipKnownUrlsMiddleware, normalize_url  # noqa: E402
+from scrapers.spiders import gouv_ministry_spider  # noqa: E402
 from scrapers.spiders.base_spider import BaseTogoSpider  # noqa: E402
 from scrapers.spiders.gouv_ministry_spider import (  # noqa: E402
     SITEMAP_INDEX_SKIP,
@@ -346,7 +347,8 @@ class TestGouvMinistryText:
         assert len(docs) == 1
         return docs[0]
 
-    def test_text_comes_from_the_content_container_only(self):
+    def test_text_comes_from_the_content_container_only(self, monkeypatch):
+        monkeypatch.setattr(gouv_ministry_spider, "USE_CONTENT_CONTAINERS", True)
         doc = self._document(
             "<h1>Lancement du programme eau potable</h1>"
             f'<article><div class="entry-content"><p>{ARTICLE}</p><p>{ARTICLE}</p></div>'
@@ -371,7 +373,19 @@ class TestGouvMinistryText:
         assert "Купить" not in doc["raw_content"]
         assert "adresse e-mail" not in doc["raw_content"]
 
-    def test_small_container_does_not_replace_the_whole_article(self):
+    def test_containers_are_off_by_default(self):
+        # Footer text stays (as before this change), comments never do.
+        doc = self._document(
+            "<h1>Lancement du programme eau potable</h1>"
+            f'<article><div class="entry-content"><p>{ARTICLE}</p><p>{ARTICLE}</p></div>'
+            f"{_comments()}</article>"
+            f"<footer><p>{FOOTER}</p></footer>"
+        )
+        assert "avenue de la Présidence" in doc["raw_content"]
+        assert "Купить" not in doc["raw_content"]
+
+    def test_small_container_does_not_replace_the_whole_article(self, monkeypatch):
+        monkeypatch.setattr(gouv_ministry_spider, "USE_CONTENT_CONTAINERS", True)
         # The article is outside the only matching container (a short card).
         card = "Lire aussi : le rapport annuel de la société est disponible en ligne. " * 2
         doc = self._document(
