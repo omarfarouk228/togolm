@@ -18,7 +18,12 @@ FROM base AS deps
 COPY pyproject.toml uv.lock* ./
 
 # Install uv for fast installs, then install all project dependencies.
+# PyTorch first, from its CPU index: the default wheel brings 4 GB of GPU
+# libraries the server cannot use, and three such images filled its disk
+# during the deploy of 2026-12-20.
 RUN pip install --no-cache-dir uv && \
+    uv pip install --system --no-cache torch \
+        --index-url https://download.pytorch.org/whl/cpu && \
     uv pip install --system --no-cache \
         "PyJWT>=2.8" \
         fastapi \
@@ -48,6 +53,9 @@ RUN pip install --no-cache-dir uv && \
         sentence-transformers \
         datasets \
         huggingface_hub
+
+# Fail here if a dependency ever swaps the GPU build back in.
+RUN python -c "import torch; assert '+cpu' in torch.__version__, torch.__version__"
 
 # Pre-download the embedding model (bakes it into the image so cold starts
 # don't need internet access to download ~120 MB model weights).
