@@ -273,7 +273,7 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 | `PUBLIC_API_URL` | Base URL used in alert confirmation links |
 | `PAYGATE_API_KEY` | PayGate Global payments |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` | Telegram bot |
-| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | WhatsApp bot |
+| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | WhatsApp bot (then run `scripts/bots/whatsapp_setup.py` once to point the number's webhook at the API) |
 | `BOT_DAILY_LIMIT` | Questions per bot user per day (default 30) |
 | `RAG_HNSW_EF_SEARCH`, `RAG_CONTEXT_NEIGHBORS` | Retrieval tuning |
 
