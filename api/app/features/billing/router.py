@@ -8,18 +8,26 @@ GET  /v1/admin/billing/plans, PUT /v1/admin/billing/plans/{plan}, GET /v1/admin/
 """
 
 import logging
+import re
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from api.app.core.auth import APIKeyRecord, get_api_key
-from api.app.core.rate_limit import within_limit
+from api.app.core.rate_limit import _get_client_ip, within_limit
 from api.app.features.admin.service import require_admin
 from api.app.features.billing import paygate, service
 
 logger = logging.getLogger("togolm.billing")
 # Payment prompts a key may send per day (each one rings a phone).
 CHECKOUTS_PER_KEY_PER_DAY = 10
+# The callback is public and unsigned, and each call for a pending payment
+# makes us call PayGate. PayGate sends one per payment, from its own servers,
+# hence a per-address cap far above real traffic and a tight one per payment.
+CALLBACKS_PER_IP_PER_MIN = 60
+CALLBACKS_PER_PAYMENT_PER_10_MIN = 10
+# Identifiers are ours (service.checkout): anything else is not looked up.
+_IDENTIFIER = re.compile(r"TLM-[0-9a-f]{16}")
 
 router = APIRouter(tags=["Billing"])
 
@@ -87,14 +95,24 @@ def payment(identifier: str, api_key: APIKeyRecord | str | None = Depends(get_ap
     return {k: v for k, v in result.items() if k != "api_key_id"}
 
 
-@router.post("/billing/paygate/callback", include_in_schema=False)
-async def paygate_callback(request: Request):
-    """Not signed by PayGate: only triggers a status check through PayGate's API."""
+async def _callback_identifier(request: Request) -> str:
+    """The identifier from PayGate's JSON body, '' when the body is not usable.
+    Async only to read the body; the handler itself runs in the threadpool."""
     try:
-        identifier = str((await request.json()).get("identifier", ""))[:40]
+        payload = await request.json()
+        return str(payload.get("identifier", ""))[:40] if isinstance(payload, dict) else ""
     except Exception:
-        identifier = ""
-    if identifier:
+        return ""
+
+
+@router.post("/billing/paygate/callback", include_in_schema=False)
+def paygate_callback(request: Request, identifier: str = Depends(_callback_identifier)):
+    """Not signed by PayGate: only triggers a status check through PayGate's API."""
+    if not within_limit("paygate_cb_ip", _get_client_ip(request), CALLBACKS_PER_IP_PER_MIN, 60):
+        raise HTTPException(status_code=429, detail="Too many callbacks.")
+    if _IDENTIFIER.fullmatch(identifier):
+        if not within_limit("paygate_cb_id", identifier, CALLBACKS_PER_PAYMENT_PER_10_MIN, 600):
+            raise HTTPException(status_code=429, detail="Too many callbacks for this payment.")
         try:
             service.refresh(identifier)
         except Exception:
