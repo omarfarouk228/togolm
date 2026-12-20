@@ -5,6 +5,7 @@ from datetime import datetime
 import scrapy
 from bs4 import BeautifulSoup
 from scrapers.items import DocumentItem
+from scrapers.middlewares import normalize_url
 
 FR_MONTHS = {
     "janvier": 1,
@@ -86,6 +87,42 @@ class BaseTogoSpider(scrapy.Spider):
         "DOWNLOAD_DELAY": 1.5,
         "CONCURRENT_REQUESTS_PER_DOMAIN": 2,
     }
+
+    # Normalized URLs of this source already stored as documents, set by
+    # SkipKnownUrlsMiddleware when the crawl is incremental (SKIP_KNOWN_URLS).
+    # None means a full crawl.
+    known_urls: set[str] | None = None
+
+    # An unknown URL counts as new on the first listing pages that show it
+    # only. Two, not one: a new article is usually on the home page and on its
+    # category page, and both must be able to lead further.
+    NEW_URL_MAX_LISTINGS = 2
+
+    def should_paginate(self, article_urls) -> bool:
+        """Whether to follow a listing page's pagination, given its articles.
+
+        Full crawl: always. Incremental crawl: only while the page brings at
+        least one new article, one that is not stored yet. Listings are newest
+        first, so the first page with nothing new marks the end of what was
+        published since the last crawl; before this, known articles were
+        skipped but pagination was still followed to the end of the archive,
+        every day.
+
+        Links repeated on every page (footer, sidebar, "most read") and never
+        stored (static pages, articles too short to keep) would keep the
+        pagination alive forever: a URL stops counting as new once
+        NEW_URL_MAX_LISTINGS listing pages have shown it in this run.
+
+        Call once per listing page, with every article URL found on it.
+        """
+        if self.known_urls is None:
+            return True
+        shown = self.__dict__.setdefault("_listing_counts", {})
+        new = False
+        for url in {normalize_url(u) for u in article_urls} - self.known_urls:
+            shown[url] = shown.get(url, 0) + 1
+            new = new or shown[url] <= self.NEW_URL_MAX_LISTINGS
+        return new
 
     def make_document(
         self,

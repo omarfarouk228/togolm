@@ -77,6 +77,9 @@ def process_message(message: dict) -> None:
             replies = core.handle_text(
                 "whatsapp", sender, (message.get("text") or {}).get("body", ""), "whatsapp"
             )
+        elif message.get("type") == "audio" and core.quota_reached("whatsapp", sender):
+            # Checked before the download: no file fetched, nothing transcribed.
+            replies = [core.QUOTA_REACHED.format(n=core.DAILY_LIMIT)]
         elif message.get("type") == "audio":
             media = _download_media((message.get("audio") or {}).get("id", ""))
             replies = (

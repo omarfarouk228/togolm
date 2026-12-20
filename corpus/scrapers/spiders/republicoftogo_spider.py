@@ -79,7 +79,7 @@ class RepublicoftogoSpider(BaseTogoSpider):
                 yield scrapy.Request(url, callback=self.parse_article, priority=10)
 
         current_page = int(response.url.split("page=")[-1]) if "page=" in response.url else 1
-        if seen and current_page < MAX_PAGES:
+        if seen and current_page < MAX_PAGES and self.should_paginate(seen):
             base_url = response.url.split("?")[0]
             next_url = f"{base_url}?page={current_page + 1}"
             yield scrapy.Request(next_url, callback=self.parse, priority=5)

@@ -108,14 +108,23 @@ class GeminiEmbedder:
         self._types = types
 
     def encode(self, texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]:
-        result = self._client.models.embed_content(
-            model=self.MODEL,
-            contents=[t[:MAX_EMBED_CHARS] for t in texts],
-            config=self._types.EmbedContentConfig(
-                output_dimensionality=self.TARGET_DIMS,
-                task_type=task_type,
-            ),
-        )
+        # Every text counts against the shared daily quota, whoever asks
+        # (backfill, ingest, user question): see rag.indexation.embed_budget.
+        from rag.indexation import embed_budget
+
+        try:
+            result = self._client.models.embed_content(
+                model=self.MODEL,
+                contents=[t[:MAX_EMBED_CHARS] for t in texts],
+                config=self._types.EmbedContentConfig(
+                    output_dimensionality=self.TARGET_DIMS,
+                    task_type=task_type,
+                ),
+            )
+        except Exception as exc:
+            embed_budget.note_error(exc)  # a per-day 429 silences everyone until the reset
+            raise
+        embed_budget.record(len(texts))
         return [e.values for e in result.embeddings]
 
     def encode_one(self, text: str) -> list[float]:

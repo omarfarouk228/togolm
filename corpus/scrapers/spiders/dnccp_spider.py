@@ -50,6 +50,7 @@ class DnccpSpider(BaseTogoSpider):
         "DOWNLOAD_DELAY": 1.0,
         "CONCURRENT_REQUESTS_PER_DOMAIN": 2,
         "DOWNLOAD_MAXSIZE": 50 * 1024 * 1024,
+        "DOWNLOAD_TIMEOUT": 120,  # large PDFs from slow servers (project default: 30 s)
         "SKIP_KNOWN_URLS": True,
     }
 

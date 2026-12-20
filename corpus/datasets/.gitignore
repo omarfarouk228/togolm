@@ -1,0 +1,5 @@
+# Spider output being written (renamed to <name>.jsonl when the spider closes)
+*.jsonl.tmp
+# Last successful ingestion of each dataset (see corpus.tasks)
+*.ingested
+*.ingested.tmp

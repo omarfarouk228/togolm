@@ -5,8 +5,14 @@ Prices are a business decision, edited from the admin (billing_plans table,
 migration 011): a plan is for sale once it has a price and is switched on.
 
 A payment is only trusted once PayGate's status API says it is paid (status
-0) for our identifier and amount: PayGate's callback is not signed, so it
-only triggers that check.
+0) for our identifier: PayGate's callback is not signed, so it only triggers
+that check. The status answer carries no amount (tx_reference,
+payment_reference, status, datetime, payment_method), so there is no amount
+to compare: the amount is the one we sent with the identifier in the payment
+request, and identifiers are ours, random and single-use.
+
+PayGate is never called while a database transaction is open or a pooled
+connection is held: its API can take up to 30 s to answer.
 """
 
 import re
@@ -152,9 +158,26 @@ def checkout(api_key_id: str, plan: str, months: int, phone: str, network: str) 
                 (identifier, api_key_id, plan, months, amount, network),
             )
         conn.commit()
-        result = paygate.request_payment(
-            phone, amount, identifier, network, f"TogoLM {offer['label']} - {months} mois"
-        )
+    finally:
+        conn.close()
+
+    # No connection held while PayGate answers. If the call fails (timeout,
+    # network) the payment stays pending, as before: PayGate may have recorded
+    # it, and a later status check then settles it.
+    result = paygate.request_payment(
+        phone, amount, identifier, network, f"TogoLM {offer['label']} - {months} mois"
+    )
+    _set_checkout_result(identifier, result)
+    if result.get("status") != 0:
+        raise BillingError(paygate.PAY_STATUS.get(result.get("status"), "payment refused"))
+    return {"identifier": identifier, "amount": amount, "status": "pending"}
+
+
+def _set_checkout_result(identifier: str, result: dict) -> None:
+    """Record PayGate's answer to a payment request: its reference when the
+    request was recorded, 'failed' when it was refused."""
+    conn = get_conn()
+    try:
         with conn.cursor() as cur:
             if result.get("status") == 0:
                 cur.execute(
@@ -168,65 +191,39 @@ def checkout(api_key_id: str, plan: str, months: int, phone: str, network: str) 
         conn.commit()
     finally:
         conn.close()
-    if result.get("status") != 0:
-        raise BillingError(paygate.PAY_STATUS.get(result.get("status"), "payment refused"))
-    return {"identifier": identifier, "amount": amount, "status": "pending"}
+
+
+_PAYMENT_COLUMNS = "api_key_id::text, plan, months, amount, status"
 
 
 def refresh(identifier: str) -> dict | None:
-    """Payment row after asking PayGate for its status; activates the plan once paid."""
+    """Payment row after asking PayGate for its status; activates the plan once paid.
+
+    Three steps, so that no row lock and no pooled connection is held during
+    the HTTP call: read the payment, ask PayGate (only while it is pending),
+    then lock the row and apply the answer if it is still pending. That last
+    check keeps activation idempotent: two concurrent refreshes of a paid
+    payment extend the plan once.
+    """
     conn = get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT api_key_id::text, plan, months, amount, status FROM payments "
-                "WHERE identifier = %s FOR UPDATE",
-                (identifier,),
+                f"SELECT {_PAYMENT_COLUMNS} FROM payments WHERE identifier = %s", (identifier,)
             )
             row = cur.fetchone()
-            if not row:
-                return None
-            key_id, plan, months, amount, status = row
-            if status == "pending":
-                remote = paygate.payment_status(identifier)
-                new_status = paygate.PAYMENT_STATUS.get(remote.get("status"), "pending")
-                if new_status == "paid":
-                    cur.execute(
-                        """
-                        UPDATE payments SET status = 'paid', paid_at = NOW(),
-                               payment_reference = %s, payment_method = %s,
-                               tx_reference = COALESCE(tx_reference, %s)
-                        WHERE identifier = %s
-                        """,
-                        (
-                            remote.get("payment_reference"),
-                            remote.get("payment_method"),
-                            remote.get("tx_reference"),
-                            identifier,
-                        ),
-                    )
-                    # A renewal of the same plan extends it; anything else
-                    # starts now.
-                    cur.execute(
-                        """
-                        UPDATE api_keys SET
-                            plan_expires_at = CASE
-                                WHEN plan = %s AND plan_expires_at > NOW()
-                                THEN plan_expires_at ELSE NOW() END + %s * interval '1 day',
-                            plan = %s
-                        WHERE id = %s
-                        """,
-                        (plan, months * DAYS_PER_MONTH, plan, key_id),
-                    )
-                elif new_status in ("expired", "cancelled"):
-                    cur.execute(
-                        "UPDATE payments SET status = %s WHERE identifier = %s",
-                        (new_status, identifier),
-                    )
-                status = new_status
-        conn.commit()
     finally:
         conn.close()
+    if not row:
+        return None
+    key_id, plan, months, amount, status = row
+
+    if status == "pending":
+        remote = paygate.payment_status(identifier)
+        new_status = paygate.PAYMENT_STATUS.get(remote.get("status"), "pending")
+        if new_status != "pending":
+            status = _apply_status(identifier, new_status, remote)
+
     return {
         "identifier": identifier,
         "plan": plan,
@@ -235,3 +232,59 @@ def refresh(identifier: str) -> dict | None:
         "status": status,
         "api_key_id": key_id,
     }
+
+
+def _apply_status(identifier: str, new_status: str, remote: dict) -> str:
+    """Write PayGate's verdict on a payment that is still pending, and return
+    the payment's status afterwards (the stored one if another request got
+    there first)."""
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_PAYMENT_COLUMNS} FROM payments WHERE identifier = %s FOR UPDATE",
+                (identifier,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return new_status
+            key_id, plan, months, _amount, current = row
+            if current != "pending":
+                return current  # already settled by a concurrent refresh
+            if new_status == "paid":
+                cur.execute(
+                    """
+                    UPDATE payments SET status = 'paid', paid_at = NOW(),
+                           payment_reference = %s, payment_method = %s,
+                           tx_reference = COALESCE(tx_reference, %s)
+                    WHERE identifier = %s
+                    """,
+                    (
+                        remote.get("payment_reference"),
+                        remote.get("payment_method"),
+                        remote.get("tx_reference"),
+                        identifier,
+                    ),
+                )
+                # A renewal of the same plan extends it; anything else
+                # starts now.
+                cur.execute(
+                    """
+                    UPDATE api_keys SET
+                        plan_expires_at = CASE
+                            WHEN plan = %s AND plan_expires_at > NOW()
+                            THEN plan_expires_at ELSE NOW() END + %s * interval '1 day',
+                        plan = %s
+                    WHERE id = %s
+                    """,
+                    (plan, months * DAYS_PER_MONTH, plan, key_id),
+                )
+            elif new_status in ("expired", "cancelled"):
+                cur.execute(
+                    "UPDATE payments SET status = %s WHERE identifier = %s",
+                    (new_status, identifier),
+                )
+        conn.commit()
+        return new_status
+    finally:
+        conn.close()

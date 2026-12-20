@@ -7,10 +7,15 @@ key tests use /v1/documents which is rate-limited and auth-gated. The 401 is
 raised in the dependency before the handler runs, so no DB mock is needed.
 """
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import psycopg2
+import psycopg2.pool
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from api.app.core import auth
 from api.app.main import app
 
 client = TestClient(app)
@@ -83,3 +88,137 @@ class TestAuthOnQueryEndpoint:
                 headers={"X-API-Key": "valid-test-key"},
             )
         assert resp.status_code == 200
+
+
+def _conn_returning(row):
+    """A fake pooled connection whose queries return `row`."""
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchone.return_value = row
+    return conn
+
+
+def _executed(conn) -> list[str]:
+    cur = conn.cursor.return_value.__enter__.return_value
+    return [c.args[0] for c in cur.execute.call_args_list]
+
+
+class TestKeyStoreOutage:
+    """A database outage must not tell integrators their key is invalid."""
+
+    def test_database_outage_is_503_not_401(self, monkeypatch):
+        monkeypatch.setenv("API_ENV", "production")
+        monkeypatch.setenv("API_KEYS", "")
+        with patch("api.app.core.auth.get_conn", side_effect=psycopg2.OperationalError("down")):
+            resp = client.get("/v1/auth/me", headers={"X-API-Key": "tgolm_real_key"})
+        assert resp.status_code == 503
+        assert resp.headers["Retry-After"] == "5"
+        assert "Invalid API key" not in resp.text
+
+    def test_pool_exhaustion_is_503_too(self, monkeypatch):
+        monkeypatch.setenv("API_ENV", "production")
+        monkeypatch.setenv("API_KEYS", "")
+        with patch("api.app.core.auth.get_conn", side_effect=psycopg2.pool.PoolError("busy")):
+            resp = client.get("/v1/auth/me", headers={"X-API-Key": "tgolm_real_key"})
+        assert resp.status_code == 503
+
+    def test_unknown_key_is_still_401_when_the_database_answers(self, monkeypatch):
+        monkeypatch.setenv("API_ENV", "production")
+        monkeypatch.setenv("API_KEYS", "")
+        with patch("api.app.core.auth.get_conn", return_value=_conn_returning(None)):
+            resp = client.get("/v1/auth/me", headers={"X-API-Key": "tgolm_made_up"})
+        assert resp.status_code == 401
+
+    def test_keys_from_the_environment_do_not_need_the_database(self, monkeypatch):
+        monkeypatch.setenv("API_ENV", "production")
+        monkeypatch.setenv("API_KEYS", "valid-test-key")
+        with patch("api.app.core.auth.get_conn", side_effect=psycopg2.OperationalError("down")):
+            assert auth.get_api_key("valid-test-key") == "valid-test-key"
+            with pytest.raises(HTTPException) as exc:
+                auth.get_api_key("some-other-key")
+        assert exc.value.status_code == 503
+
+
+class TestDevShortcut:
+    """Accept-any-key only when API_ENV explicitly names a dev or test environment."""
+
+    @pytest.mark.parametrize("value", ["development", "dev", "local", "test", "ci", " Test "])
+    def test_enabled_for_explicit_dev_values(self, monkeypatch, value):
+        monkeypatch.setenv("API_KEYS", "")
+        monkeypatch.setenv("API_ENV", value)
+        assert auth._check_env_fallback("anything") is True
+
+    @pytest.mark.parametrize("value", ["production", "prod", "staging", "preview", "", "live"])
+    def test_disabled_for_everything_else(self, monkeypatch, value):
+        monkeypatch.setenv("API_KEYS", "")
+        monkeypatch.setenv("API_ENV", value)
+        assert auth._check_env_fallback("anything") is False
+
+    def test_disabled_when_api_env_is_not_set(self, monkeypatch):
+        """The old default: a server without API_ENV accepted any made-up key."""
+        monkeypatch.setenv("API_KEYS", "")
+        monkeypatch.delenv("API_ENV", raising=False)
+        assert auth._check_env_fallback("anything") is False
+        with patch("api.app.core.auth.get_conn", return_value=_conn_returning(None)):
+            resp = client.get("/v1/auth/me", headers={"X-API-Key": "tgolm_made_up"})
+        assert resp.status_code == 401
+
+    def test_listed_keys_work_in_any_environment(self, monkeypatch):
+        monkeypatch.setenv("API_KEYS", "valid-test-key")
+        monkeypatch.setenv("API_ENV", "production")
+        assert auth._check_env_fallback("valid-test-key") is True
+        assert auth._check_env_fallback("other") is False
+
+
+class TestLastUsedThrottle:
+    ROW = ("11111111-1111-1111-1111-111111111111", "Ama", "ama@example.com", "free")
+
+    def test_last_used_is_written_once_per_window(self):
+        flags = {}
+
+        class FakeRedis:
+            def set(self, key, value, nx=False, ex=None):
+                if nx and key in flags:
+                    return None
+                flags[key] = ex
+                return True
+
+        conn = _conn_returning(self.ROW)
+        with (
+            patch("api.app.core.auth.get_conn", return_value=conn),
+            patch("api.app.core.redis.get_redis", return_value=FakeRedis()),
+        ):
+            first = auth._lookup_db("tgolm_abcdefgh_rest")
+            auth._lookup_db("tgolm_abcdefgh_rest")
+            auth._lookup_db("tgolm_abcdefgh_rest")
+
+        assert first.id == self.ROW[0]
+        assert first.plan == "free"
+        assert first.preview == "tgolm_ab..."
+        statements = _executed(conn)
+        assert sum("UPDATE api_keys" in sql for sql in statements) == 1
+        assert sum("SELECT id::text" in sql for sql in statements) == 3
+        assert flags == {f"togolm:key_seen:{self.ROW[0]}": 60}
+
+    def test_without_redis_last_used_is_written_as_before(self):
+        conn = _conn_returning(self.ROW)
+        with (
+            patch("api.app.core.auth.get_conn", return_value=conn),
+            patch("api.app.core.redis.get_redis", side_effect=ConnectionError("down")),
+        ):
+            assert auth._lookup_db("tgolm_abcdefgh_rest") is not None
+            assert auth._lookup_db("tgolm_abcdefgh_rest") is not None
+        assert sum("UPDATE api_keys" in sql for sql in _executed(conn)) == 2
+
+    def test_a_failed_last_used_write_does_not_fail_the_request(self):
+        lookups = [_conn_returning(self.ROW), psycopg2.OperationalError("down")]
+        with (
+            patch("api.app.core.auth.get_conn", side_effect=lookups),
+            patch("api.app.core.redis.get_redis", side_effect=ConnectionError("down")),
+        ):
+            assert auth._lookup_db("tgolm_abcdefgh_rest").owner_email == "ama@example.com"
+
+    def test_unknown_key_writes_nothing(self):
+        conn = _conn_returning(None)
+        with patch("api.app.core.auth.get_conn", return_value=conn):
+            assert auth._lookup_db("tgolm_unknown") is None
+        assert not any("UPDATE" in sql for sql in _executed(conn))
