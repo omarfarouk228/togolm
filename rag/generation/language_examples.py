@@ -7,6 +7,12 @@ Native-speaker contributions, fed back into generation.
   minutes; the admin approval endpoint clears the cache.
 - queue_live_answer(...): saves an answer TogoLM just gave in Éwé or Kabiyè
   to the review queue, so contributors review real answers, not only seeds.
+  Saved INACTIVE: the question is whatever a visitor typed, and active items
+  are shown on the public contribution page, so an admin publishes each one
+  first (PATCH /v1/admin/language-items/{id}).
+
+Only ACTIVE items feed the prompt: withdrawing an item also withdraws the
+wording approved for it.
 
 Both are best-effort: a database problem never breaks answering.
 """
@@ -54,6 +60,7 @@ def examples_block(language: str) -> str:
                     FROM language_reviews r
                     JOIN language_review_items i ON i.id = r.item_id
                     WHERE r.status = 'approved'
+                      AND i.active
                       AND i.language = %s
                       AND (r.correction IS NOT NULL OR r.rating = 'good')
                     ORDER BY r.reviewed_at DESC NULLS LAST
@@ -81,7 +88,9 @@ def examples_block(language: str) -> str:
 
 
 def queue_live_answer(language: str, question: str, question_fr: str, answer: str) -> None:
-    """Add a real chat answer to the native-speaker review queue (best-effort)."""
+    """Add a real chat answer to the native-speaker review queue (best-effort).
+
+    The item is stored inactive, so it is not public until an admin activates it."""
     if language not in LOCAL_LANGUAGES or not answer.strip() or not question.strip():
         return
     try:
@@ -91,8 +100,8 @@ def queue_live_answer(language: str, question: str, question_fr: str, answer: st
                 cur.execute(
                     """
                     INSERT INTO language_review_items
-                        (language, question, question_fr, answer, origin)
-                    SELECT %s, %s, %s, %s, 'live'
+                        (language, question, question_fr, answer, origin, active)
+                    SELECT %s, %s, %s, %s, 'live', FALSE
                     WHERE (SELECT COUNT(*) FROM language_review_items
                            WHERE origin = 'live' AND language = %s
                              AND created_at > NOW() - INTERVAL '1 day') < %s

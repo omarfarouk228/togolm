@@ -44,7 +44,7 @@ class FeedbackResponse(BaseModel):
 
 
 @router.post("/feedback", response_model=FeedbackResponse)
-async def submit_feedback(
+def submit_feedback(
     body: FeedbackRequest,
     request: Request,
     api_key: APIKeyRecord | str | None = Depends(get_api_key),

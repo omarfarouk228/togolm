@@ -7,12 +7,19 @@ on submissions instead):
   POST /v1/contribute/reviews             — submit one review
 
 Admin:
-  GET   /v1/admin/language-reviews        — reviews with their item
-  PATCH /v1/admin/language-reviews/{id}   — approve / reject
+  GET    /v1/admin/language-reviews        : reviews with their item
+  PATCH  /v1/admin/language-reviews/{id}   : approve / reject
+  GET    /v1/admin/language-items          : items, e.g. ?active=false&origin=live
+  PATCH  /v1/admin/language-items/{id}     : publish / withdraw an item
+  DELETE /v1/admin/language-items/{id}     : delete an item and its reviews
 
 Only APPROVED reviews are used by generation (rag.generation.language_examples):
 this text comes from anonymous visitors and ends up in the model's prompt, so
 a human checks it first.
+
+Only ACTIVE items are public. Answers captured from the chat (origin 'live')
+arrive inactive, because their question is whatever a visitor typed: an admin
+reads them in /v1/admin/language-items and publishes or deletes them.
 """
 
 import uuid
@@ -29,6 +36,7 @@ from rag.generation.language_examples import invalidate_cache
 router = APIRouter(tags=["Contribute"])
 
 LANGUAGES = ("ee", "kbp")
+ORIGINS = ("seed", "live")
 RATINGS = ("good", "fix", "bad")
 STATUSES = ("pending", "approved", "rejected")
 DAILY_REVIEWS_PER_IP = 100
@@ -84,6 +92,30 @@ class AdminReviewList(BaseModel):
 
 class PatchReview(BaseModel):
     status: str = Field(..., description="approved | rejected | pending")
+
+
+class AdminItem(BaseModel):
+    id: str
+    language: str
+    question: str
+    question_fr: str | None
+    answer: str
+    answer_fr: str | None
+    origin: str
+    active: bool
+    review_count: int
+    created_at: str
+
+
+class AdminItemList(BaseModel):
+    items: list[AdminItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class PatchItem(BaseModel):
+    active: bool
 
 
 def _require_uuid(value: str, what: str) -> str:
@@ -162,7 +194,8 @@ def submit_review(body: ReviewRequest, request: Request):
     conn = get_conn()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM language_review_items WHERE id = %s", (item_id,))
+            # Active items only: an unpublished item is not open to reviews.
+            cur.execute("SELECT 1 FROM language_review_items WHERE id = %s AND active", (item_id,))
             if cur.fetchone() is None:
                 raise HTTPException(status_code=404, detail="Unknown item.")
             cur.execute(
@@ -290,3 +323,122 @@ def admin_update_review(
         raise HTTPException(status_code=404, detail="Review not found.")
     invalidate_cache()  # approved wording is used by generation right away
     return {"id": str(row[0]), "status": row[1]}
+
+
+# ── Admin: items (moderation of answers captured from the chat) ──────────────
+
+
+@router.get("/admin/language-items", response_model=AdminItemList)
+def admin_list_items(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    active: bool | None = Query(None, description="false: waiting for publication"),
+    origin: str | None = Query(None, description="seed | live"),
+    language: str | None = Query(None),
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    """Review items, newest first. ?active=false&origin=live lists the chat
+    answers waiting for an admin to publish or delete them."""
+    admin_service.require_admin(authorization, x_admin_key)
+    where, params = ["TRUE"], []
+    if active is not None:
+        where.append("i.active = %s")
+        params.append(active)
+    if origin in ORIGINS:
+        where.append("i.origin = %s")
+        params.append(origin)
+    if language in LANGUAGES:
+        where.append("i.language = %s")
+        params.append(language)
+    clause = " AND ".join(where)
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) FROM language_review_items i WHERE {clause}", params)
+            total = cur.fetchone()[0]
+            cur.execute(
+                f"""
+                SELECT i.id, i.language, i.question, i.question_fr, i.answer, i.answer_fr,
+                       i.origin, i.active, i.created_at,
+                       (SELECT COUNT(*) FROM language_reviews r WHERE r.item_id = i.id)
+                FROM language_review_items i
+                WHERE {clause}
+                ORDER BY i.created_at DESC
+                LIMIT %s OFFSET %s
+                """,
+                [*params, page_size, (page - 1) * page_size],
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+    return AdminItemList(
+        items=[
+            AdminItem(
+                id=str(r[0]),
+                language=r[1],
+                question=r[2],
+                question_fr=r[3],
+                answer=r[4],
+                answer_fr=r[5],
+                origin=r[6],
+                active=r[7],
+                created_at=str(r[8]),
+                review_count=r[9],
+            )
+            for r in rows
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.patch("/admin/language-items/{item_id}")
+def admin_update_item(
+    item_id: str,
+    body: PatchItem,
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    """Publish (active: true) or withdraw (active: false) an item."""
+    admin_service.require_admin(authorization, x_admin_key)
+    item_id = _require_uuid(item_id, "item")
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE language_review_items SET active = %s WHERE id = %s RETURNING id, active",
+                (body.active, item_id),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Item not found.")
+    invalidate_cache()  # the prompt only uses wording approved for active items
+    return {"id": str(row[0]), "active": row[1]}
+
+
+@router.delete("/admin/language-items/{item_id}")
+def admin_delete_item(
+    item_id: str,
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    """Delete an item and, with it, its reviews (ON DELETE CASCADE)."""
+    admin_service.require_admin(authorization, x_admin_key)
+    item_id = _require_uuid(item_id, "item")
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM language_review_items WHERE id = %s RETURNING id", (item_id,))
+            row = cur.fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Item not found.")
+    invalidate_cache()
+    return {"id": str(row[0]), "deleted": True}

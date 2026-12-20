@@ -22,6 +22,19 @@ def disable_rate_limit():
         yield
 
 
+@pytest.fixture(autouse=True)
+def isolated_public_cache():
+    """Each test computes its own /v1/stats, /v1/categories... values: the
+    read-through cache starts empty and stays in the process (no Redis), so a
+    test that patches the database is not served another test's answer."""
+    from api.app.core import cache
+
+    cache._local.clear()
+    with patch.object(cache, "_redis", side_effect=ConnectionError("no Redis in tests")):
+        yield
+    cache._local.clear()
+
+
 @pytest.fixture(scope="session")
 def client() -> TestClient:
     """Single TestClient shared across the session."""
@@ -62,8 +75,10 @@ def fake_chunk_long():
 
 @pytest.fixture
 def no_api_keys(monkeypatch):
-    """Dev mode: API_KEYS is empty → all keys accepted."""
+    """Dev mode: API_KEYS is empty and API_ENV names a test environment
+    → all keys accepted."""
     monkeypatch.setenv("API_KEYS", "")
+    monkeypatch.setenv("API_ENV", "test")
 
 
 @pytest.fixture
