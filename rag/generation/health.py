@@ -10,11 +10,12 @@ opens an outage issue on it. Failures are also logged, with their cause.
 """
 
 import logging
-import os
 import time
 from datetime import UTC, datetime
 
 import redis
+
+from api.app.core import redis as shared_redis
 
 logger = logging.getLogger("togolm.generation")
 
@@ -24,15 +25,11 @@ _LAST_ERROR_CAUSE = "togolm:gen:last_error_cause"
 # Last answer served by the second provider (Claude): Gemini is failing even
 # though users still get real answers, so it stays visible.
 _LAST_FALLBACK = "togolm:gen:last_claude_fallback"
-_client: redis.Redis | None = None
 
 
 def _redis() -> redis.Redis:
-    global _client
-    if _client is None:
-        url = os.getenv("REDIS_URL") or os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
-        _client = redis.from_url(url, decode_responses=True, socket_timeout=2)
-    return _client
+    """The process-wide client (api.app.core.redis): connect and read timeouts."""
+    return shared_redis.get_redis()
 
 
 def short_cause(exc: BaseException) -> str:
