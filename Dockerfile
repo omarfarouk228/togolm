@@ -67,6 +67,13 @@ SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')"
 # rebuild the layers above.
 RUN uv pip install --system --no-cache "lameenc>=1.7"
 
+# Éwé and Kabiyè voices (Meta MMS, ~145 MB each), readable by the app user.
+RUN python -c "\
+from transformers import AutoTokenizer, VitsModel; \
+[(AutoTokenizer.from_pretrained(m, cache_dir='/opt/mms'), VitsModel.from_pretrained(m, cache_dir='/opt/mms')) \
+ for m in ('facebook/mms-tts-ewe', 'facebook/mms-tts-kbp')]" && \
+    chmod -R a+rX /opt/mms
+
 # ── Production image ────────────────────────────────────────────────────────
 FROM deps AS production
 
