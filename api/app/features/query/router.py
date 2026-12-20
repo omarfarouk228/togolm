@@ -31,9 +31,10 @@ from api.app.features.query.schemas import (
 from rag import generation, retrieval
 from rag.generation import rewrite_question_with_history
 from rag.generation.audio import TranscriptionError, transcribe_audio
+from rag.generation.health import short_cause
 from rag.generation.language_examples import queue_live_answer
 from rag.generation.llm import gemini_available, llm_available
-from rag.indexation.embedder import LocalEmbedder
+from rag.indexation.embedder import get_embedder
 from rag.orchestration.classification import is_trivially_off_topic
 from rag.orchestration.graph import QueryGraphResult, run_query_graph
 from rag.retrieval.enrichment import enrich_query
@@ -152,15 +153,17 @@ def _procedure_for(sources: list[dict], question: str = "") -> dict | None:
         return None
 
 
-# Module-level embedder cache for the /embed endpoint
-_local_embedder: LocalEmbedder | None = None
+# Embedder of the /embed endpoint: the canonical one (rag.indexation.embedder),
+# so the vectors live in the same space as the corpus. With a Gemini key that
+# is the Gemini API and the local MiniLM model (torch) is never loaded here.
+_embedder = None
 
 
-def _get_local_embedder() -> LocalEmbedder:
-    global _local_embedder
-    if _local_embedder is None:
-        _local_embedder = LocalEmbedder()
-    return _local_embedder
+def _get_embedder():
+    global _embedder
+    if _embedder is None:
+        _embedder = get_embedder()
+    return _embedder
 
 
 def _sse(event_type: str, text: str) -> str:
@@ -476,17 +479,24 @@ def stream_query(
 
 @router.post("/embed", response_model=EmbedResponse)
 async def embed_text(request: EmbedRequest):
-    """Generate an embedding vector for the provided text."""
+    """Generate an embedding vector for the provided text.
+
+    Uses the embedder the corpus is indexed with, so the vector can be compared
+    with corpus vectors; `model` in the response names it.
+    """
     try:
-        # Always use the local model for real-time inference: no rate limits,
-        # no API key required, and the model is pre-baked into the Docker image.
-        vector = await asyncio.to_thread(_get_local_embedder().encode_one, request.text)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Embedding error: {e}")
+        embedder = _get_embedder()
+        vector = await asyncio.to_thread(embedder.encode_one, request.text)
+    except Exception as exc:
+        # Only the kind of failure is logged ("429 RESOURCE_EXHAUSTED", a class
+        # name): never the text to embed, and not the provider's message,
+        # which can carry internal details.
+        logger.error("Embedding failed: %s (%s)", short_cause(exc), type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Embedding error") from None
 
     return EmbedResponse(
         embedding=vector,
-        model="paraphrase-multilingual-MiniLM-L12-v2",
+        model=getattr(embedder, "model_id", "togolm-embed-v1"),
         token_count=len(request.text.split()),
     )
 
