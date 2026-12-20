@@ -1,15 +1,22 @@
 """
 Text-to-speech: answers read aloud, as MP3.
 
-French and English use Gemini's speech models. Éwé and Kabiyè use Yodi
-(yodi.tg, voices made in Togo): tested on 2026-12-20, what Gemini says in
-these two languages could not be transcribed back, so it is never used for
-them. Without YODI_API_KEY an answer in Éwé or Kabiyè stays written.
+French and English use Gemini's speech models. Tested on 2026-12-20, what
+Gemini says in Éwé and Kabiyè could not be transcribed back, so it is never
+used for them. They use Meta's MMS voices (facebook/mms-tts-ewe and -kbp),
+run on the server's CPU, or Yodi (yodi.tg) when YODI_API_KEY is set.
+
+MMS is published under CC-BY-NC 4.0 (non-commercial): used on the owner's
+decision of 2026-12-20. MMS_TTS_ENABLED=0 turns it off. Its voices skip
+digits ("500 FCFA" is read "FCFA"): numbers would need writing out in each
+language, by native speakers.
 """
 
 import io
 import os
 import re
+import threading
+import unicodedata
 import uuid
 import wave
 
@@ -25,6 +32,14 @@ YODI_LANGUAGES = {"ee": "ewe_Latn", "kbp": "kbp_Latn"}
 # Yodi speaks one passage per call: short ones are read more accurately.
 YODI_PASSAGE_CHARS = 220
 
+MMS_MODELS = {"ee": "facebook/mms-tts-ewe", "kbp": "facebook/mms-tts-kbp"}
+# Baked into the image (see Dockerfile), so no download at run time.
+MMS_CACHE_DIR = os.getenv("MMS_CACHE_DIR", "/opt/mms")
+# The server is shared: a voice never takes more than these CPU threads.
+MMS_THREADS = int(os.getenv("MMS_THREADS", "2"))
+_mms_models: dict[str, tuple] = {}
+_mms_lock = threading.Lock()
+
 # About 25 seconds of speech: the first click on "Listen" waits for all of it.
 MAX_SPOKEN_CHARS = 450
 MP3_BITRATE = 48
@@ -34,9 +49,13 @@ class SpeechError(Exception):
     """Raised when no voice could read the text."""
 
 
+def _mms_enabled() -> bool:
+    return os.getenv("MMS_TTS_ENABLED", "1").strip() not in ("0", "false", "")
+
+
 def speech_available(language: str) -> bool:
     if language in YODI_LANGUAGES:
-        return bool(os.getenv("YODI_API_KEY", "").strip())
+        return _mms_enabled() or bool(os.getenv("YODI_API_KEY", "").strip())
     return bool(os.getenv("GEMINI_API_KEY", "").strip())
 
 
@@ -177,9 +196,78 @@ def _yodi(text: str, language: str) -> tuple[int, bytes]:
     return rate, samples
 
 
+def _load_mms(name: str, local_files_only: bool) -> tuple:
+    from transformers import AutoTokenizer, VitsModel
+
+    options = {"cache_dir": MMS_CACHE_DIR, "local_files_only": local_files_only}
+    return (
+        AutoTokenizer.from_pretrained(name, **options),
+        VitsModel.from_pretrained(name, **options).eval(),
+    )
+
+
+def _mms_model(language: str) -> tuple:
+    """(tokenizer, model), loaded once per process on first use."""
+    with _mms_lock:
+        if language not in _mms_models:
+            import torch
+
+            torch.set_num_threads(MMS_THREADS)
+            name = MMS_MODELS[language]
+            try:  # the copy baked into the image, without asking the Hub
+                loaded = _load_mms(name, local_files_only=True)
+            except OSError:
+                loaded = _load_mms(name, local_files_only=False)
+            _mms_models[language] = loaded
+        return _mms_models[language]
+
+
+def mms_text(text: str, language: str) -> str:
+    """The text as the MMS voices spell it."""
+    text = unicodedata.normalize("NFC", text)
+    if language == "kbp":
+        # The answers sometimes write the Greek upsilon for the Kabiyè letter ʋ.
+        text = text.replace("υ", "ʋ").replace("Υ", "Ʋ")
+    return text
+
+
+def _mms(text: str, language: str) -> tuple[int, bytes]:
+    try:
+        import numpy as np
+        import torch
+
+        tokenizer, model = _mms_model(language)
+        rate = model.config.sampling_rate
+        pause = np.zeros(rate // 4, dtype=np.float32)
+        chunks = []
+        for passage in _passages(mms_text(text, language)):
+            inputs = tokenizer(passage, return_tensors="pt")
+            if inputs["input_ids"].shape[1] < 2:  # nothing the voice can say
+                continue
+            with torch.no_grad():
+                chunks += [model(**inputs).waveform[0].numpy(), pause]
+    except Exception as e:
+        raise SpeechError(f"MMS speech failed: {type(e).__name__}") from e
+    if not chunks:
+        raise SpeechError("nothing the voice can say")
+    audio = np.concatenate(chunks)
+    audio = audio / max(float(np.abs(audio).max()), 1e-6) * 0.9
+    return rate, (audio * 32767).astype("<i2").tobytes()
+
+
 def synthesize(text: str, language: str) -> bytes:
     """MP3 of a text already cleaned by spoken_text()."""
-    rate, samples = _yodi(text, language) if language in YODI_LANGUAGES else _gemini(text)
+    if language not in YODI_LANGUAGES:
+        rate, samples = _gemini(text)
+    elif _mms_enabled():
+        try:
+            rate, samples = _mms(text, language)
+        except SpeechError:
+            if not os.getenv("YODI_API_KEY", "").strip():
+                raise
+            rate, samples = _yodi(text, language)
+    else:
+        rate, samples = _yodi(text, language)
     if not samples:
         raise SpeechError("empty audio")
     return _to_mp3(rate, samples)
