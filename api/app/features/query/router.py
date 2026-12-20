@@ -8,11 +8,18 @@ response. Classification, generation, retrieval and logging live elsewhere.
 """
 
 import asyncio
+import contextvars
 import json
 import logging
+import os
+import queue
 import re
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -29,11 +36,12 @@ from api.app.features.query.schemas import (
     TranscribeResponse,
 )
 from rag import generation, retrieval
-from rag.generation import rewrite_question_with_history
 from rag.generation.audio import TranscriptionError, transcribe_audio
+from rag.generation.health import short_cause
 from rag.generation.language_examples import queue_live_answer
 from rag.generation.llm import gemini_available, llm_available
-from rag.indexation.embedder import LocalEmbedder
+from rag.generation.prompts import LOCAL_LANGUAGES
+from rag.indexation.embedder import get_embedder
 from rag.orchestration.classification import is_trivially_off_topic
 from rag.orchestration.graph import QueryGraphResult, run_query_graph
 from rag.retrieval.enrichment import enrich_query
@@ -152,20 +160,176 @@ def _procedure_for(sources: list[dict], question: str = "") -> dict | None:
         return None
 
 
-# Module-level embedder cache for the /embed endpoint
-_local_embedder: LocalEmbedder | None = None
+# Embedder of the /embed endpoint: the canonical one (rag.indexation.embedder),
+# so the vectors live in the same space as the corpus. With a Gemini key that
+# is the Gemini API and the local MiniLM model (torch) is never loaded here.
+_embedder = None
 
 
-def _get_local_embedder() -> LocalEmbedder:
-    global _local_embedder
-    if _local_embedder is None:
-        _local_embedder = LocalEmbedder()
-    return _local_embedder
+def _get_embedder():
+    global _embedder
+    if _embedder is None:
+        _embedder = get_embedder()
+    return _embedder
 
 
 def _sse(event_type: str, text: str) -> str:
     """Frame a semantic generation event as an SSE data line."""
     return f"data: {json.dumps({'type': event_type, 'text': text})}\n\n"
+
+
+# --- Keeping /query/stream alive ------------------------------------------------
+#
+# The chat site gives up when no SSE event arrives for 25 s, and routing,
+# rewriting, retrieval and the wait for the first token can take longer than
+# that together (Gemini 503/504, then the fallback model). Each stage therefore
+# runs in a worker thread while the response generator waits on it with a
+# timeout: a status event goes out at every stage boundary, and again every
+# _HEARTBEAT_INTERVAL_S while the stage is still running.
+
+_HEARTBEAT_INTERVAL_S = float(os.getenv("QUERY_STREAM_HEARTBEAT_S", "10"))
+# Rewrite (when there is history) and retrieval start while the router LLM call
+# runs, and are dropped if the message is routed off-topic. "0" turns it off.
+_SPECULATIVE_SEARCH = os.getenv("QUERY_SPECULATIVE_SEARCH", "1").strip() != "0"
+
+_stage_executor = ThreadPoolExecutor(
+    max_workers=int(os.getenv("QUERY_STAGE_THREADS", "32")), thread_name_prefix="query-stage"
+)
+
+
+def _status(stage: str) -> str:
+    """Progress event: sent when a stage starts, repeated as a heartbeat."""
+    return f"data: {json.dumps({'type': 'status', 'stage': stage})}\n\n"
+
+
+def _frame(event_type: str, text: str) -> str:
+    return _status(text) if event_type == "status" else _sse(event_type, text)
+
+
+def _submit(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
+    """Run a blocking stage in a worker thread, with the caller's context."""
+    context = contextvars.copy_context()
+    return _stage_executor.submit(context.run, lambda: fn(*args, **kwargs))
+
+
+def _wait(future: Future, stage: str) -> Generator[str, None, Any]:
+    """Yield a heartbeat every _HEARTBEAT_INTERVAL_S until the stage is done,
+    then return its result (or raise its exception)."""
+    while True:
+        done, _ = wait_futures([future], timeout=_HEARTBEAT_INTERVAL_S)
+        if done:
+            return future.result()
+        yield _status(stage)
+
+
+def _run_stage(stage: str, fn: Callable[..., Any], *args: Any, **kwargs: Any):
+    """Announce a stage, run it off the response thread, keep the stream alive."""
+    yield _status(stage)
+    return (yield from _wait(_submit(fn, *args, **kwargs), stage))
+
+
+def _discard(future: Future) -> None:
+    """Drop a speculative result; its failure, if any, concerns nobody."""
+    future.add_done_callback(lambda f: f.cancelled() or f.exception())
+
+
+def _stream_with_heartbeat(
+    make_events: Callable[[], Iterator[tuple[str, str]]], stage: str
+) -> Iterator[tuple[str, str]]:
+    """Relay generation events produced in a worker thread.
+
+    Yields ("status", stage) whenever nothing arrived for
+    _HEARTBEAT_INTERVAL_S: before the first token (primary model timing out,
+    then the fallback) and during a pause in the middle of an answer. An
+    exception raised by the producer is raised here, in order.
+    """
+    events: queue.Queue = queue.Queue()
+    stop = threading.Event()
+
+    def produce() -> None:
+        try:
+            iterator = make_events()
+            try:
+                for item in iterator:
+                    if stop.is_set():
+                        break
+                    events.put(("event", item))
+            finally:
+                close = getattr(iterator, "close", None)
+                if close:
+                    close()
+        except BaseException as exc:
+            events.put(("error", exc))
+        finally:
+            events.put(("end", None))
+
+    _submit(produce)
+    try:
+        while True:
+            try:
+                kind, payload = events.get(timeout=_HEARTBEAT_INTERVAL_S)
+            except queue.Empty:
+                yield ("status", stage)
+                continue
+            if kind == "event":
+                yield payload
+            elif kind == "error":
+                raise payload
+            else:
+                return
+    finally:
+        # Client gone or answer complete: the producer stops at its next event.
+        stop.set()
+
+
+class _SearchPreparation:
+    """Rewrite (with history), enrichment and retrieval for one question.
+
+    Runs as one unit in a worker thread so it can start before the router has
+    answered. `rewritten` is set once the rewrite step is over, which lets the
+    stream report the stage really in progress.
+    """
+
+    def __init__(self, question: str, history: list, category: str | None):
+        self.rewritten = threading.Event()
+        self.future = _submit(self._run, question, history, category)
+
+    def _run(self, question: str, history: list, category: str | None):
+        try:
+            # Rewrite the question using conversation history so the vector search
+            # operates on a standalone, fully-resolved query instead of a
+            # pronoun-laden follow-up.
+            search_question = question
+            if history:
+                search_question = generation.rewrite_question_with_history(question, history)
+        finally:
+            self.rewritten.set()
+        enriched = enrich_query(search_question, category=category)
+        chunks = retrieval.retrieve(question=enriched.search_query, category=category, top_k=5)
+        return search_question, enriched, chunks
+
+
+def _sources_of(chunks: list) -> list[dict]:
+    return [{"title": c.title, "url": c.url, "score": round(c.score, 4)} for c in chunks]
+
+
+def _retrieval_error() -> Iterator[str]:
+    yield f"data: {json.dumps({'type': 'error', 'message': 'Retrieval error'})}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+def _stream_off_topic(
+    request: QueryRequest, question: str, api_key: APIKeyRecord | str | None, t0: float
+) -> Iterator[str]:
+    yield _status("generating")
+    for event_type, text in _stream_with_heartbeat(
+        lambda: generation.stream_without_corpus(question, request.history or []), "generating"
+    ):
+        yield _frame(event_type, text)
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    log_query(request.question, request.language, request.category, True, 0, latency_ms, api_key)
+    yield f"data: {json.dumps({'type': 'sources', 'sources': [], 'latency_ms': latency_ms})}\n\n"
+    yield "data: [DONE]\n\n"
 
 
 def _run_image_query(request: QueryRequest) -> QueryGraphResult:
@@ -281,59 +445,61 @@ def _stream_image_query(
     fall back to a vision-grounded answer when nothing relevant is found."""
     image = request.image
     assert image is not None
-    search_question = generation.describe_image_question(
-        image.mime_type, image.data, request.question
+    history = request.history or []
+    search_question = yield from _run_stage(
+        "analyzing",
+        generation.describe_image_question,
+        image.mime_type,
+        image.data,
+        request.question,
     )
     # See _run_image_query: guard on what the image shows, not on request.question.
-    if generation.route_query(search_question, request.history or []) == "off_topic":
-        for event_type, text in generation.stream_without_corpus(
-            request.question, request.history or []
-        ):
-            yield _sse(event_type, text)
-        latency_ms = int((time.monotonic() - t0) * 1000)
-        log_query(
-            request.question, request.language, request.category, True, 0, latency_ms, api_key
-        )
-        yield f"data: {json.dumps({'type': 'sources', 'sources': [], 'latency_ms': latency_ms})}\n\n"
-        yield "data: [DONE]\n\n"
+    route = yield from _run_stage("routing", generation.route_query, search_question, history)
+    if route == "off_topic":
+        yield from _stream_off_topic(request, request.question, api_key, t0)
         return
 
     enriched = enrich_query(search_question, category=request.category)
 
     try:
-        chunks = retrieval.retrieve(
-            question=enriched.search_query, category=request.category, top_k=5
+        chunks = yield from _run_stage(
+            "retrieving",
+            retrieval.retrieve,
+            question=enriched.search_query,
+            category=request.category,
+            top_k=5,
         )
     except Exception:
         logger.exception("Retrieval failed (stream)")
-        yield f"data: {json.dumps({'type': 'error', 'message': 'Retrieval error'})}\n\n"
-        yield "data: [DONE]\n\n"
+        yield from _retrieval_error()
         return
 
-    sources = [{"title": c.title, "url": c.url, "score": round(c.score, 4)} for c in chunks]
+    sources = _sources_of(chunks)
 
+    yield _status("generating")
     if llm_available():
-        try:
-            events = (
-                generation.stream_answer_with_image(
+
+        def answer_events() -> Iterator[tuple[str, str]]:
+            if chunks:
+                return generation.stream_answer_with_image(
                     request.question,
                     chunks,
                     image.mime_type,
                     image.data,
-                    request.history or [],
+                    history,
                     max_output_tokens=request.max_tokens,
                 )
-                if chunks
-                else generation.stream_answer_from_image(
-                    image.mime_type,
-                    image.data,
-                    request.question,
-                    request.history or [],
-                    max_output_tokens=request.max_tokens,
-                )
+            return generation.stream_answer_from_image(
+                image.mime_type,
+                image.data,
+                request.question,
+                history,
+                max_output_tokens=request.max_tokens,
             )
-            for event_type, text in events:
-                yield _sse(event_type, text)
+
+        try:
+            for event_type, text in _stream_with_heartbeat(answer_events, "generating"):
+                yield _frame(event_type, text)
         except Exception:
             events = (
                 generation.stream_extractive(chunks) if chunks else iter([("chunk", _NO_RESULTS)])
@@ -361,6 +527,106 @@ def _stream_image_query(
     yield "data: [DONE]\n\n"
 
 
+def _stream_text_query(
+    request: QueryRequest, api_key: APIKeyRecord | str | None, t0: float
+) -> Iterator[str]:
+    """Text branch of /query/stream."""
+    history = request.history or []
+
+    # Éwé/Kabiyè questions go through routing and retrieval in French.
+    if request.language in LOCAL_LANGUAGES:
+        question = yield from _run_stage(
+            "translating", generation.question_for_pipeline, request.question, request.language
+        )
+    else:
+        question = generation.question_for_pipeline(request.question, request.language)
+
+    yield _status("routing")
+    off_topic = is_trivially_off_topic(question, has_history=bool(history))
+    search: _SearchPreparation | None = None
+    if not off_topic:
+        if _SPECULATIVE_SEARCH:
+            # The search does not depend on the router's answer: start it now
+            # and drop it if the message turns out to be off-topic.
+            search = _SearchPreparation(question, history, request.category)
+        try:
+            route = yield from _wait(_submit(generation.route_query, question, history), "routing")
+        except BaseException:
+            if search:
+                _discard(search.future)
+            raise
+        off_topic = route == "off_topic"
+    if off_topic:
+        if search:
+            _discard(search.future)
+        yield from _stream_off_topic(request, question, api_key, t0)
+        return
+
+    if search is None:
+        search = _SearchPreparation(question, history, request.category)
+    if history and not search.rewritten.is_set():
+        yield _status("rewriting")
+        while not search.rewritten.wait(_HEARTBEAT_INTERVAL_S):
+            yield _status("rewriting")
+    try:
+        yield _status("retrieving")
+        search_question, enriched, chunks = yield from _wait(search.future, "retrieving")
+    except Exception:
+        logger.exception("Retrieval failed (stream)")
+        yield from _retrieval_error()
+        return
+
+    sources = _sources_of(chunks)
+
+    yield _status("generating")
+    if llm_available():
+        try:
+            streamed: list[str] = []
+            for event_type, text in _stream_with_heartbeat(
+                lambda: generation.stream_answer(
+                    question,
+                    chunks,
+                    history,
+                    max_output_tokens=request.max_tokens,
+                    language=request.language,
+                ),
+                "generating",
+            ):
+                if event_type == "chunk":
+                    streamed.append(text)
+                yield _frame(event_type, text)
+            queue_live_answer(request.language, request.question, question, "".join(streamed))
+        except Exception:
+            events = (
+                generation.stream_extractive(chunks) if chunks else iter([("chunk", _NO_RESULTS)])
+            )
+            for event_type, text in events:
+                yield _sse(event_type, text)
+    elif chunks:
+        for event_type, text in generation.stream_extractive(chunks):
+            yield _sse(event_type, text)
+    else:
+        yield _sse("chunk", _NO_RESULTS)
+
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    log_query(
+        request.question,
+        request.language,
+        enriched.category,
+        False,
+        len(chunks),
+        latency_ms,
+        api_key,
+    )
+    display_sources = _display_sources(sources)
+    event = {"type": "sources", "sources": display_sources, "latency_ms": latency_ms}
+    procedure = _procedure_for(display_sources, search_question)
+    if procedure:
+        event["procedure"] = procedure
+    yield f"data: {json.dumps(event)}\n\n"
+    yield "data: [DONE]\n\n"
+
+
 @router.post("/query/stream")
 def stream_query(
     request: QueryRequest,
@@ -369,103 +635,34 @@ def stream_query(
     """Stream a RAG answer via Server-Sent Events.
 
     Events (newline-delimited JSON after 'data: '):
+      {type: 'status',   stage: str}
       {type: 'thinking', text: str}
       {type: 'chunk',    text: str}
       {type: 'sources',  sources: [...], latency_ms: int, procedure?: {...}}
       {type: 'error',    message: str}
     Terminated by: data: [DONE]
+
+    'status' carries no answer text: it says which stage is running, so a client
+    can show progress, and it keeps the connection alive. The first one is sent
+    as soon as the request is accepted, one is sent at each stage boundary, and
+    the current one is repeated about every 10 s (QUERY_STREAM_HEARTBEAT_S)
+    while a stage is slow, including while waiting for the next answer token.
+    Stages, in order (those in brackets only when they apply):
+      [translating]  Éwé/Kabiyè question translated to French
+      [analyzing]    attached image turned into a search question
+      routing        on-topic or off-topic
+      [rewriting]    follow-up made standalone, when there is history
+      retrieving     corpus search (skipped for an off-topic message)
+      generating     the answer; 'thinking'/'chunk' events follow
+    Clients must ignore event types and stages they do not know.
     """
 
     def generate():
         t0 = time.monotonic()
-
         if request.image:
             yield from _stream_image_query(request, api_key, t0)
-            return
-
-        # Éwé/Kabiyè questions go through routing and retrieval in French.
-        question = generation.question_for_pipeline(request.question, request.language)
-
-        off_topic = is_trivially_off_topic(question, has_history=bool(request.history)) or (
-            generation.route_query(question, request.history or []) == "off_topic"
-        )
-        if off_topic:
-            for event_type, text in generation.stream_without_corpus(
-                question, request.history or []
-            ):
-                yield _sse(event_type, text)
-            latency_ms = int((time.monotonic() - t0) * 1000)
-            log_query(
-                request.question, request.language, request.category, True, 0, latency_ms, api_key
-            )
-            yield f"data: {json.dumps({'type': 'sources', 'sources': [], 'latency_ms': latency_ms})}\n\n"
-            yield "data: [DONE]\n\n"
-            return
-
-        # Rewrite the question using conversation history so the vector search
-        # operates on a standalone, fully-resolved query instead of a pronoun-laden follow-up.
-        search_question = question
-        if request.history:
-            search_question = rewrite_question_with_history(question, request.history)
-        enriched = enrich_query(search_question, category=request.category)
-
-        try:
-            chunks = retrieval.retrieve(
-                question=enriched.search_query, category=request.category, top_k=5
-            )
-        except Exception:
-            logger.exception("Retrieval failed (stream)")
-            yield f"data: {json.dumps({'type': 'error', 'message': 'Retrieval error'})}\n\n"
-            yield "data: [DONE]\n\n"
-            return
-
-        sources = [{"title": c.title, "url": c.url, "score": round(c.score, 4)} for c in chunks]
-
-        if llm_available():
-            try:
-                streamed: list[str] = []
-                for event_type, text in generation.stream_answer(
-                    question,
-                    chunks,
-                    request.history or [],
-                    max_output_tokens=request.max_tokens,
-                    language=request.language,
-                ):
-                    if event_type == "chunk":
-                        streamed.append(text)
-                    yield _sse(event_type, text)
-                queue_live_answer(request.language, request.question, question, "".join(streamed))
-            except Exception:
-                events = (
-                    generation.stream_extractive(chunks)
-                    if chunks
-                    else iter([("chunk", _NO_RESULTS)])
-                )
-                for event_type, text in events:
-                    yield _sse(event_type, text)
-        elif chunks:
-            for event_type, text in generation.stream_extractive(chunks):
-                yield _sse(event_type, text)
         else:
-            yield _sse("chunk", _NO_RESULTS)
-
-        latency_ms = int((time.monotonic() - t0) * 1000)
-        log_query(
-            request.question,
-            request.language,
-            enriched.category,
-            False,
-            len(chunks),
-            latency_ms,
-            api_key,
-        )
-        display_sources = _display_sources(sources)
-        event = {"type": "sources", "sources": display_sources, "latency_ms": latency_ms}
-        procedure = _procedure_for(display_sources, search_question)
-        if procedure:
-            event["procedure"] = procedure
-        yield f"data: {json.dumps(event)}\n\n"
-        yield "data: [DONE]\n\n"
+            yield from _stream_text_query(request, api_key, t0)
 
     return StreamingResponse(
         generate(),
@@ -476,17 +673,24 @@ def stream_query(
 
 @router.post("/embed", response_model=EmbedResponse)
 async def embed_text(request: EmbedRequest):
-    """Generate an embedding vector for the provided text."""
+    """Generate an embedding vector for the provided text.
+
+    Uses the embedder the corpus is indexed with, so the vector can be compared
+    with corpus vectors; `model` in the response names it.
+    """
     try:
-        # Always use the local model for real-time inference: no rate limits,
-        # no API key required, and the model is pre-baked into the Docker image.
-        vector = await asyncio.to_thread(_get_local_embedder().encode_one, request.text)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Embedding error: {e}")
+        embedder = _get_embedder()
+        vector = await asyncio.to_thread(embedder.encode_one, request.text)
+    except Exception as exc:
+        # Only the kind of failure is logged ("429 RESOURCE_EXHAUSTED", a class
+        # name): never the text to embed, and not the provider's message,
+        # which can carry internal details.
+        logger.error("Embedding failed: %s (%s)", short_cause(exc), type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Embedding error") from None
 
     return EmbedResponse(
         embedding=vector,
-        model="paraphrase-multilingual-MiniLM-L12-v2",
+        model=getattr(embedder, "model_id", "togolm-embed-v1"),
         token_count=len(request.text.split()),
     )
 

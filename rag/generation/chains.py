@@ -9,6 +9,7 @@ Streaming helpers yield ``(event_type, text)`` tuples — ``"chunk"`` for answer
 tokens and ``"thinking"`` for reasoning tokens — leaving SSE framing to the route.
 """
 
+import re
 from collections.abc import Iterator
 from typing import Any, Literal
 
@@ -29,6 +30,8 @@ from rag.generation.llm import (
     watch_primary,
 )
 from rag.generation.prompts import (
+    CONTEXT_CLOSE,
+    CONTEXT_OPEN,
     IMAGE_ANSWER_SYSTEM,
     IMAGE_CONTEXT_ANSWER_SYSTEM,
     IMAGE_UNDERSTANDING_SYSTEM,
@@ -149,15 +152,30 @@ def _history_text(history: History, limit: int = 4, truncate: int = 300) -> str:
 MAX_CHUNK_CONTEXT_CHARS = 2000
 
 
+_CONTEXT_DELIMITER_RE = re.compile(
+    "|".join(re.escape(tag) for tag in (CONTEXT_OPEN, CONTEXT_CLOSE)), re.IGNORECASE
+)
+
+
+def _untrusted(text: Any) -> str:
+    """Text of a crawled page, without the delimiters that frame the context:
+    a page must not be able to close the block and write outside it."""
+    return _CONTEXT_DELIMITER_RE.sub("", str(text))
+
+
 def _format_context(chunks: list[Any]) -> str:
+    """Retrieved passages, framed as untrusted reference material (rule 14 of RAG_SYSTEM)."""
+
     def _header(c: Any) -> str:
         date = getattr(c, "published_at", None) or "date inconnue"
-        return f"[{c.source} — {c.title} — {date}]"
+        return f"[{_untrusted(c.source)} — {_untrusted(c.title)} — {date}]"
 
     # Retrieved chunks now carry their neighbours (~180 words); the old 600-char
     # cut kept barely one chunk of them.
-    context = "\n\n".join(f"{_header(c)}\n{c.content[:MAX_CHUNK_CONTEXT_CHARS]}" for c in chunks)
-    return context or "(aucun document disponible)"
+    context = "\n\n".join(
+        f"{_header(c)}\n{_untrusted(c.content)[:MAX_CHUNK_CONTEXT_CHARS]}" for c in chunks
+    )
+    return f"{CONTEXT_OPEN}\n{context or '(aucun document disponible)'}\n{CONTEXT_CLOSE}"
 
 
 def extractive_answer(chunks: list[Any]) -> str:

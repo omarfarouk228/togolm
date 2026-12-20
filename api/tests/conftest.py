@@ -85,3 +85,28 @@ def no_api_keys(monkeypatch):
 def with_api_keys(monkeypatch):
     """Production mode: only 'valid-test-key' is accepted."""
     monkeypatch.setenv("API_KEYS", "valid-test-key,another-key")
+
+
+@pytest.fixture(autouse=True)
+def isolated_llm_cooldown():
+    """Keep the primary-model bench out of Redis during tests.
+
+    rag.generation.llm shares the bench between workers through Redis with a
+    300 s TTL: a test whose fake LLM call times out would bench the primary for
+    the following tests, and for the next run on the same Redis. Tests that
+    cover the sharing install their own fake client.
+    """
+    from rag.generation import llm
+
+    def no_redis():
+        raise ConnectionError("no Redis for the LLM cooldown in tests")
+
+    def clear():
+        llm._primary_down_until = 0.0
+        llm._redis_skip_until = 0.0
+        llm._redis_checked_at = 0.0
+
+    clear()
+    with patch.object(llm, "_redis", no_redis):
+        yield
+    clear()
