@@ -142,7 +142,10 @@ def test_changed_content_keeps_the_vectors_of_identical_chunks(conn, tmp_path):
             (False, None),
         ]
         cur.execute("SELECT embedding FROM chunks WHERE id = %s", (after[0][0],))
-        assert np.allclose(cur.fetchone()[0], _vector(0.1))
+        stored = cur.fetchone()[0]
+        # Recent pgvector returns a Vector object, older ones a numpy array.
+        stored = stored.to_numpy() if hasattr(stored, "to_numpy") else np.asarray(stored)
+        assert np.allclose(stored, _vector(0.1))
 
 
 def test_filtered_page_that_passes_the_guards_again_comes_back(conn, tmp_path):
