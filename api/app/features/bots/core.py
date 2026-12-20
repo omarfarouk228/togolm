@@ -129,11 +129,15 @@ def first_delivery(channel: str, message_id: str) -> bool:
         return True
 
 
-def get_language(channel: str, user_id: str) -> str:
+def _chosen_language(channel: str, user_id: str) -> str | None:
     try:
-        return _redis().get(_key(channel, user_id, "lang")) or "fr"
+        return _redis().get(_key(channel, user_id, "lang"))
     except Exception:
-        return "fr"
+        return None
+
+
+def get_language(channel: str, user_id: str) -> str:
+    return _chosen_language(channel, user_id) or "fr"
 
 
 def _set_language(channel: str, user_id: str, language: str) -> None:
@@ -205,6 +209,7 @@ class Answer:
     text: str
     sources: list[dict]
     procedure: dict | None = None
+    language: str = "fr"
 
 
 def _procedure_block(card: dict, style: str) -> str:
@@ -378,10 +383,16 @@ def _alert_command(channel: str, user_id: str, words: list[str]) -> str:
     )
 
 
-def _ask(channel: str, user_id: str, question: str, translated: bool = False) -> Answer:
+def _ask(
+    channel: str,
+    user_id: str,
+    question: str,
+    translated: bool = False,
+    language: str | None = None,
+) -> Answer:
     from api.app.features.query.router import _display_sources, _procedure_for, _run_text_query
 
-    language = get_language(channel, user_id)
+    language = language or get_language(channel, user_id)
     request = QueryRequest(question=question, language=language, history=_history(channel, user_id))
     t0 = time.monotonic()
     if translated:
@@ -407,7 +418,10 @@ def _ask(channel: str, user_id: str, question: str, translated: bool = False) ->
         [{"title": c.title, "url": c.url, "score": round(c.score, 4)} for c in result.chunks]
     )
     return Answer(
-        result.answer, [s for s in sources if s.get("url")], _procedure_for(sources, question)
+        result.answer,
+        [s for s in sources if s.get("url")],
+        _procedure_for(sources, question),
+        language,
     )
 
 
@@ -418,9 +432,12 @@ def handle_text(
     style: str,
     translated: bool = False,
     counted: bool = False,
+    language: str | None = None,
+    answers: list[Answer] | None = None,
 ) -> list[str]:
     """Replies (already formatted for the channel) to a text message.
-    `counted`: the caller already took this question from the daily quota."""
+    `counted`: the caller already took this question from the daily quota.
+    `answers`: receives the answer itself, for a channel that reads it aloud."""
     reply = _command(channel, user_id, text)
     if reply is not None:
         return [to_telegram_html(reply) if style == "html" else to_whatsapp(reply)]
@@ -431,16 +448,25 @@ def handle_text(
     if not counted and not _within_quota(channel, user_id):
         return [QUOTA_REACHED.format(n=DAILY_LIMIT)]
     try:
-        return render(_ask(channel, user_id, text.strip()[:4000], translated), style)
+        answer = _ask(channel, user_id, text.strip()[:4000], translated, language)
+        if answers is not None:
+            answers.append(answer)
+        return render(answer, style)
     except Exception:
         logger.exception("Bot answer failed (%s)", channel)
         return [FAILURE]
 
 
 def handle_voice(
-    channel: str, user_id: str, mime_type: str, data_b64: str, style: str
+    channel: str,
+    user_id: str,
+    mime_type: str,
+    data_b64: str,
+    style: str,
+    answers: list[Answer] | None = None,
 ) -> list[str]:
-    """Transcribe a voice message (French, Éwé, Kabiyè), then answer it.
+    """Transcribe a voice message (French, Éwé, Kabiyè), then answer it, in
+    the language spoken unless the user chose one (/fr, /ee...).
 
     The daily quota is taken first: transcription is a paid model call, and it
     used to run for every voice message, quota or not."""
@@ -464,7 +490,34 @@ def handle_voice(
     # ("Mbenade, le fonyo de ma") into "fonio", the cereal, and the answer
     # came with articles about it. The answer stays in the chosen language.
     question = (heard.get("translation_fr") or "").strip() or text
+    spoken = heard.get("spoken_language")
+    if spoken in LANGUAGES and not _chosen_language(channel, user_id):
+        language = spoken
     return [
         echo,
-        *handle_text(channel, user_id, question, style, translated=question != text, counted=True),
+        *handle_text(
+            channel,
+            user_id,
+            question,
+            style,
+            translated=question != text,
+            counted=True,
+            language=language,
+            answers=answers,
+        ),
     ]
+
+
+def spoken_answer(answer: Answer) -> bytes | None:
+    """MP3 of an answer to a voice message; None when there is no voice for
+    its language or it failed: the written answer was already sent."""
+    from api.app.features.query.speech import speak
+    from rag.generation.speech import SpeechError, speech_available
+
+    if not speech_available(answer.language):
+        return None
+    try:
+        return speak(answer.text, answer.language)
+    except SpeechError as exc:
+        logger.warning("No spoken answer (%s): %s", answer.language, exc)
+        return None

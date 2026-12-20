@@ -190,6 +190,7 @@ Interactive docs: `GET /docs` (OpenAPI at `/openapi.json`). Endpoints marked �
 | `POST` | `/v1/query/stream` 🔑 | Same answer streamed as Server-Sent Events |
 | `POST` | `/v1/embed` 🔑 | 384-dim embedding vector |
 | `POST` | `/v1/transcribe` 🔑 | Transcribe a spoken question (Éwé and Kabiyè included) |
+| `POST` | `/v1/speech` 🔑 | Read an answer aloud, MP3 (Éwé and Kabiyè need `YODI_API_KEY`) |
 | `GET` | `/v1/procedures?q=` | Search procedure cards |
 | `GET` | `/v1/procedures/{id}` | One procedure card: cost, delay, documents, steps |
 | `POST` | `/v1/feedback` | Rate an answer |
@@ -274,6 +275,8 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 | `PAYGATE_API_KEY` | PayGate Global payments |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` | Telegram bot |
 | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | WhatsApp bot (then run `scripts/bots/whatsapp_setup.py` once to point the number's webhook at the API, and with `--templates` to submit the alert template to Meta) |
+| `YODI_API_KEY` | Éwé and Kabiyè voices (yodi.tg); without it, answers in these languages stay written |
+| `SPEECH_DAILY_LIMIT` | Spoken answers synthesized per day, all users (default 1000) |
 | `BOT_DAILY_LIMIT` | Questions per bot user per day (default 30) |
 | `RAG_HNSW_EF_SEARCH`, `RAG_CONTEXT_NEIGHBORS` | Retrieval tuning |
 

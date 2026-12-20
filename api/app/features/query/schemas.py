@@ -150,6 +150,16 @@ class TranscribeRequest(BaseModel):
         return normalize_language(v)
 
 
+class SpeechRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=20_000, description="Answer to read aloud")
+    language: str = "fr"
+
+    @field_validator("language")
+    @classmethod
+    def _normalize_language(cls, v: str) -> str:
+        return normalize_language(v)
+
+
 class TranscribeResponse(BaseModel):
     text: str = Field(..., description="What was said, in the language spoken")
     translation_fr: str = Field(..., description="French translation of the text")

@@ -22,7 +22,7 @@ from concurrent.futures import wait as wait_futures
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from api.app.core.auth import APIKeyRecord, get_api_key
 from api.app.features.query.querylog import log_query
@@ -32,15 +32,18 @@ from api.app.features.query.schemas import (
     QueryRequest,
     QueryResponse,
     Source,
+    SpeechRequest,
     TranscribeRequest,
     TranscribeResponse,
 )
+from api.app.features.query.speech import SpeechLimitReached, speak
 from rag import generation, retrieval
 from rag.generation.audio import TranscriptionError, transcribe_audio
 from rag.generation.health import short_cause
 from rag.generation.language_examples import queue_live_answer
 from rag.generation.llm import gemini_available, llm_available
 from rag.generation.prompts import LOCAL_LANGUAGES
+from rag.generation.speech import SpeechError, speech_available
 from rag.indexation.embedder import get_embedder
 from rag.orchestration.classification import is_trivially_off_topic
 from rag.orchestration.graph import QueryGraphResult, run_query_graph
@@ -732,3 +735,26 @@ async def transcribe(request: TranscribeRequest):
         language=request.language,
         spoken_language=result.get("spoken_language", ""),
     )
+
+
+@router.post(
+    "/speech",
+    response_class=Response,
+    responses={200: {"content": {"audio/mpeg": {}}, "description": "MP3 audio"}},
+)
+async def speech(request: SpeechRequest):
+    """Read an answer aloud (MP3): French, English, Éwé or Kabiyè.
+
+    Formatting and links are left out, and only the first sentences are read
+    (about 600 characters). Counts toward the query rate limit.
+    """
+    if not speech_available(request.language):
+        raise HTTPException(status_code=503, detail="No voice available for this language.")
+    try:
+        audio = await asyncio.to_thread(speak, request.text, request.language)
+    except SpeechLimitReached:
+        raise HTTPException(status_code=503, detail="Voice limit reached for today.")
+    except SpeechError as exc:
+        logger.error("Speech failed (%s): %s", request.language, exc)
+        raise HTTPException(status_code=502, detail="Speech failed, try again.")
+    return Response(content=audio, media_type="audio/mpeg")
