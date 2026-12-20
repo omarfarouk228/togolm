@@ -7,8 +7,20 @@ mixed silently.
 import subprocess
 from unittest.mock import MagicMock, patch
 
-from rag.indexation import backfill
+import pytest
+
+from rag.indexation import backfill, embed_budget
 from rag.indexation.embedder import GEMINI_MODEL_ID
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_budget_state(monkeypatch):
+    """These tests are about the backlog itself: no Redis, no budget."""
+    from rag.indexation import ingestor
+
+    monkeypatch.setattr(embed_budget, "redis_call", lambda operation, default=None: default)
+    monkeypatch.setattr(ingestor, "_embed_off", None)
+    monkeypatch.setattr(ingestor, "_transient_failures", 0)
 
 
 class TestProcessBatch:
@@ -51,7 +63,8 @@ class TestEmbedPending:
     def test_embedding_error_stops_run_and_rolls_back(self):
         canonical = MagicMock(model_id=GEMINI_MODEL_ID)
         canonical.encode.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
-        conn = self._conn([[("c1", "a", None)]])
+        # First the plan (document, pending chunks), then that document's chunks.
+        conn = self._conn([[("d1", 1)], [("c1", "a", None)]])
         with (
             patch.object(backfill, "_canonical_embedder", return_value=canonical),
             patch.object(backfill, "get_conn", return_value=conn),
