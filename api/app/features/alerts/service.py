@@ -12,6 +12,7 @@ import html
 import logging
 import os
 import secrets
+import uuid
 
 from db import get_conn
 
@@ -109,6 +110,64 @@ def stop_all(channel: str, target: str) -> int:
         conn.close()
 
 
+def _own_id(sub_id: str) -> str | None:
+    try:
+        return str(uuid.UUID(sub_id))
+    except ValueError:
+        return None
+
+
+def stop_one(channel: str, target: str, sub_id: str) -> str | None:
+    """Stop one alert of this chat; its words, or None when there is none."""
+    if not (sub_id := _own_id(sub_id)):
+        return None
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE alert_subscriptions SET active = FALSE "
+                "WHERE id = %s AND channel = %s AND target = %s AND active RETURNING query",
+                (sub_id, channel, target),
+            )
+            row = cur.fetchone()
+        conn.commit()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
+def digest_since(channel: str, target: str, sub_id: str, since: str, style: str) -> str | None:
+    """Digest of one alert of this chat from a given date (WhatsApp button)."""
+    sub_id = _own_id(sub_id)
+    try:
+        start = datetime.datetime.fromisoformat(since)
+    except ValueError:
+        return None
+    if not sub_id:
+        return None
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT query, category, token FROM alert_subscriptions "
+                "WHERE id = %s AND channel = %s AND target = %s",
+                (sub_id, channel, target),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            sub = dict(zip(("query", "category", "token"), row))
+            docs = matches(cur, sub["query"], sub["category"], start)
+    finally:
+        conn.close()
+    return digest(sub, docs, style) if docs else None
+
+
+def count_label(docs: list[dict]) -> str:
+    plural = len(docs) > 1
+    return f"{len(docs)} nouveau{'x' if plural else ''} document{'s' if plural else ''}"
+
+
 def matches(cur, query: str, category: str | None, since: datetime.datetime) -> list[dict]:
     """New French documents matching all the words of `query` since `since`."""
     sql = """
@@ -133,9 +192,7 @@ def matches(cur, query: str, category: str | None, since: datetime.datetime) -> 
 
 def digest(sub: dict, docs: list[dict], style: str) -> str:
     """Digest message: 'text' (e-mail body), 'html' (Telegram) or 'whatsapp'."""
-    count = (
-        f"{len(docs)} nouveau{'x' if len(docs) > 1 else ''} document{'s' if len(docs) > 1 else ''}"
-    )
+    count = count_label(docs)
     if style == "html":
         lines = [f"🔔 <b>Alerte « {html.escape(sub['query'])} »</b> : {count}"]
         lines += [
@@ -162,9 +219,9 @@ def _deliver(sub: dict, docs: list[dict]) -> None:
 
         send(int(sub["target"]), [digest(sub, docs, "html")])
     elif sub["channel"] == "whatsapp":
-        from api.app.features.bots.whatsapp import send
+        from api.app.features.bots.whatsapp import send_alert
 
-        send(sub["target"], [digest(sub, docs, "whatsapp")])
+        send_alert(sub, docs)
     else:
         from api.app.features.alerts.mail import send_email
 

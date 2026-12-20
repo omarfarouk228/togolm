@@ -1,5 +1,6 @@
 """Telegram and WhatsApp bots: formatting, commands, quota, webhook security."""
 
+import datetime
 import hashlib
 import hmac
 import json
@@ -8,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from api.app.features.bots import core, telegram, whatsapp
+from api.app.features.bots import core, telegram, whatsapp, whatsapp_templates
 from api.app.main import app
 
 client = TestClient(app)
@@ -301,6 +302,92 @@ def test_whatsapp_logs_a_refused_send(monkeypatch, caplog):
     assert "WhatsApp send refused (401)" in caplog.text
     assert "Session has expired" in caplog.text
     assert "token" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Bonjour", "bonsoir !", "Salut TogoLM", "Qui es-tu ?", "Bonjour, qui êtes-vous ?", "menu"],
+)
+def test_a_greeting_gets_the_welcome_message_with_the_commands(fake_redis, text):
+    with patch.object(core, "_ask") as ask:
+        reply = core.handle_text("whatsapp", "228900", text, "whatsapp")[0]
+    ask.assert_not_called()
+    for command in ("/fr", "/ee", "/kbp", "/en", "/alerte", "/alertes", "/stopalertes", "/nouveau"):
+        assert command in reply
+    assert "*Alertes chaque matin*" in reply and "**" not in reply
+
+
+def test_a_greeting_followed_by_a_question_is_answered(fake_redis):
+    with patch.object(core, "_ask", return_value=core.Answer("Réponse.", [])) as ask:
+        core.handle_text(
+            "whatsapp", "228900", "Bonjour, quel est le prix du passeport ?", "whatsapp"
+        )
+    ask.assert_called_once()
+
+
+ALERT = {
+    "id": "0b0f7a52-6d4e-4d8e-9f3b-0c9d1c1d7a11",
+    "target": "22890000000",
+    "query": "budget",
+    "since": datetime.datetime(2026, 12, 20, 6, 0),
+}
+DOCS = [{"title": "Loi de\nfinances 2027", "url": "https://x.tg/a", "source": "x.tg"}]
+
+
+def _send_alert(monkeypatch, status=200):
+    monkeypatch.setenv("WHATSAPP_TOKEN", "token")
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "123")
+    with patch.object(whatsapp.httpx, "post") as post:
+        post.return_value.status_code = status
+        post.return_value.text = "refused"
+        whatsapp.send_alert(ALERT, DOCS)
+    return post.call_args.kwargs["json"]
+
+
+def test_whatsapp_alert_uses_the_template_outside_the_24_hour_window(monkeypatch, fake_redis):
+    sent = _send_alert(monkeypatch)
+    assert sent["type"] == "template"
+    template = whatsapp_templates.TEMPLATES[0]
+    assert sent["template"]["name"] == template["name"]
+    body, show, stop = sent["template"]["components"]
+    values = [p["text"] for p in body["parameters"]]
+    assert values == ["budget", "1 nouveau document", "Loi de finances 2027"]
+    assert all(f"{{{{{i}}}}}" in template["components"][0]["text"] for i in (1, 2, 3))
+    assert show["parameters"][0]["payload"] == f"alert-show:{ALERT['id']}:2026-12-20T06:00:00"
+    assert stop["parameters"][0]["payload"] == f"alert-stop:{ALERT['id']}"
+
+
+def test_whatsapp_alert_is_the_full_list_inside_the_window(monkeypatch, fake_redis):
+    whatsapp._open_window(ALERT["target"])
+    sent = _send_alert(monkeypatch)
+    assert sent["type"] == "text" and "https://x.tg/a" in sent["text"]["body"]
+
+
+def test_a_refused_whatsapp_alert_is_an_error_so_it_is_retried(monkeypatch, fake_redis):
+    with pytest.raises(RuntimeError):
+        _send_alert(monkeypatch, status=400)
+
+
+def test_whatsapp_alert_buttons(fake_redis):
+    def tap(payload, n):
+        message = {
+            "from": "22890000000",
+            "id": f"wamid.b{n}",
+            "type": "button",
+            "button": {"payload": payload, "text": "x"},
+        }
+        with patch.object(whatsapp, "acknowledge"), patch.object(whatsapp, "send") as send:
+            whatsapp.process_message(message)
+        return send.call_args.args[1][0]
+
+    with patch("api.app.features.alerts.service.digest_since", return_value="Liste") as since:
+        assert tap(f"alert-show:{ALERT['id']}:2026-12-20T06:00:00", 1) == "Liste"
+    since.assert_called_once_with(
+        "whatsapp", "22890000000", ALERT["id"], "2026-12-20T06:00:00", "whatsapp"
+    )
+    with patch("api.app.features.alerts.service.stop_one", return_value="budget"):
+        assert "« budget » arrêtée" in tap(f"alert-stop:{ALERT['id']}", 2)
+    assert whatsapp.window_open("22890000000")
 
 
 # ── Links in Telegram answers ────────────────────────────────────────────────

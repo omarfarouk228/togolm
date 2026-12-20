@@ -9,7 +9,8 @@ checks it with a GET). Then run scripts/bots/whatsapp_setup.py once: it points
 the phone number's webhook at this API and checks the "messages" subscription.
 
 Users write first, so replies are free-form messages inside WhatsApp's 24-hour
-customer service window: no message templates needed.
+customer service window. Only the morning alerts may fall outside it: they then
+use a message template (whatsapp_templates.py).
 """
 
 import base64
@@ -23,13 +24,15 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 
-from api.app.features.bots import core
+from api.app.features.bots import core, whatsapp_templates
 
 logger = logging.getLogger("togolm.bots")
 router = APIRouter(tags=["Bots"], include_in_schema=False)
 
 GRAPH = "https://graph.facebook.com/" + os.getenv("WHATSAPP_GRAPH_VERSION", "v27.0")
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+# Meta's window is 24 hours; the margin covers a digest run that takes a while.
+WINDOW_S = 23 * 3600
 
 
 def _configured() -> bool:
@@ -47,26 +50,85 @@ def _messages_url() -> str:
     return f"{GRAPH}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages"
 
 
-def send(to: str, texts: list[str]) -> None:
-    for text in texts:
-        response = httpx.post(
-            _messages_url(),
-            headers=_headers(),
-            json={
+def _post_message(payload: dict) -> bool:
+    response = httpx.post(_messages_url(), headers=_headers(), json=payload, timeout=30)
+    if response.status_code >= 400:
+        # Meta refuses with a JSON error (expired token, unapproved template,
+        # unknown number): without this line the answer is lost and nothing
+        # says why.
+        logger.error("WhatsApp send refused (%s): %s", response.status_code, response.text[:500])
+        return False
+    return True
+
+
+def send(to: str, texts: list[str]) -> bool:
+    """Free-form messages; False when Meta refused one of them."""
+    sent = [
+        _post_message(
+            {
                 "messaging_product": "whatsapp",
                 "to": to,
                 "type": "text",
                 "text": {"body": text, "preview_url": False},
-            },
-            timeout=30,
+            }
         )
-        if response.status_code >= 400:
-            # Meta refuses with a JSON error (expired token, closed 24-hour
-            # window, unknown number): without this line the answer is lost
-            # and nothing says why.
-            logger.error(
-                "WhatsApp send refused (%s): %s", response.status_code, response.text[:500]
+        for text in texts
+    ]
+    return all(sent)
+
+
+def _open_window(user_id: str) -> None:
+    try:
+        core._redis().set(core._key("whatsapp", user_id, "window"), 1, ex=WINDOW_S)
+    except Exception:
+        logger.debug("WhatsApp window not recorded", exc_info=True)
+
+
+def window_open(user_id: str) -> bool:
+    """Whether the user wrote recently enough for a free-form message. Unknown
+    means no: the template is accepted in both cases."""
+    try:
+        return bool(core._redis().get(core._key("whatsapp", user_id, "window")))
+    except Exception:
+        return False
+
+
+def send_alert(sub: dict, docs: list[dict]) -> None:
+    """Morning digest: the full list inside the 24-hour window, else the
+    template whose button asks for it. Raises when refused, so that the
+    documents are sent again the next day instead of being lost."""
+    from api.app.features.alerts import service
+
+    if window_open(sub["target"]):
+        sent = send(sub["target"], [service.digest(sub, docs, "whatsapp")])
+    else:
+        sent = _post_message(
+            whatsapp_templates.alert_message(
+                sub["target"],
+                sub["id"],
+                sub["since"].isoformat(),
+                sub["query"],
+                service.count_label(docs),
+                docs[0]["title"],
             )
+        )
+    if not sent:
+        raise RuntimeError("WhatsApp refused the alert")
+
+
+def _button_replies(sender: str, payload: str) -> list[str]:
+    """Answer to a tap on one of the alert template's buttons."""
+    from api.app.features.alerts import service
+
+    action, _, rest = payload.partition(":")
+    sub_id, _, since = rest.partition(":")
+    if action == whatsapp_templates.STOP_PREFIX:
+        query = service.stop_one("whatsapp", sender, sub_id)
+        return [f"Alerte « {query} » arrêtée." if query else "Cette alerte est déjà arrêtée."]
+    if action == whatsapp_templates.SHOW_PREFIX:
+        text = service.digest_since("whatsapp", sender, sub_id, since, "whatsapp")
+        return [text or "Ces documents ne sont plus disponibles."]
+    return [core.to_whatsapp(core.WELCOME)]
 
 
 def acknowledge(message_id: str) -> None:
@@ -104,6 +166,7 @@ def process_message(message: dict) -> None:
     sender = message.get("from")
     if not sender or not core.first_delivery("whatsapp", message.get("id", "")):
         return
+    _open_window(sender)
     acknowledge(message.get("id", ""))
     try:
         if message.get("type") == "text":
@@ -122,6 +185,8 @@ def process_message(message: dict) -> None:
                 if media
                 else [core.VOICE_FAILED]
             )
+        elif message.get("type") == "button":
+            replies = _button_replies(sender, (message.get("button") or {}).get("payload", ""))
         else:
             replies = [core.to_whatsapp(core.WELCOME)]
         send(sender, replies)
@@ -157,6 +222,11 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
     payload = await request.json()
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
-            for message in (change.get("value") or {}).get("messages", []):
+            value = change.get("value") or {}
+            for message in value.get("messages", []):
                 background_tasks.add_task(process_message, message)
+            for status in value.get("statuses", []):
+                # Accepted by Meta, then not delivered: only reported here.
+                if status.get("status") == "failed":
+                    logger.error("WhatsApp delivery failed: %s", str(status.get("errors"))[:500])
     return {"ok": True}
