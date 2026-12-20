@@ -103,6 +103,25 @@ def test_bot_alert_commands():
         _cleanup(chat)
 
 
+def test_one_alert_is_shown_and_stopped_only_by_its_own_chat():
+    chat = f"test-{uuid.uuid4().hex[:8]}"
+    try:
+        sub = service.create("whatsapp", chat, "budget")
+        docs = [{"title": "Budget 2027", "url": "https://x.tg/a", "source": "x.tg"}]
+        since = "2026-12-20T06:00:00"
+        with patch.object(service, "matches", return_value=docs):
+            shown = service.digest_since("whatsapp", chat, sub["id"], since, "whatsapp")
+            assert "https://x.tg/a" in shown
+            assert service.digest_since("whatsapp", "other", sub["id"], since, "whatsapp") is None
+            assert service.digest_since("whatsapp", chat, "junk", since, "whatsapp") is None
+            assert service.digest_since("whatsapp", chat, sub["id"], "junk", "whatsapp") is None
+        assert service.stop_one("whatsapp", "other", sub["id"]) is None
+        assert service.stop_one("whatsapp", chat, sub["id"]) == "budget"
+        assert service.stop_one("whatsapp", chat, sub["id"]) is None
+    finally:
+        _cleanup(chat)
+
+
 def test_digest_formats():
     sub = {"query": "budget", "token": "tok"}
     docs = [{"title": "Loi de finances 2027", "url": "https://x.tg/a", "source": "x.tg"}]
