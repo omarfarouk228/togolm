@@ -55,6 +55,10 @@ RUN python -c "\
 from sentence_transformers import SentenceTransformer; \
 SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')"
 
+# MP3 encoder for spoken answers. After the model so that adding it does not
+# rebuild the layers above.
+RUN uv pip install --system --no-cache "lameenc>=1.7"
+
 # ── Production image ────────────────────────────────────────────────────────
 FROM deps AS production
 
