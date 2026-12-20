@@ -253,6 +253,56 @@ def test_whatsapp_does_not_download_audio_once_the_quota_is_reached(fake_redis):
     send.assert_called_once_with("22890000000", [core.QUOTA_REACHED.format(n=0)])
 
 
+def test_whatsapp_marks_the_message_read_then_answers(monkeypatch, fake_redis):
+    monkeypatch.setenv("WHATSAPP_TOKEN", "token")
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "123")
+    message = {"from": "22890000000", "id": "wamid.5", "type": "text", "text": {"body": "Salut"}}
+    with (
+        patch.object(core, "handle_text", return_value=["Bonjour"]),
+        patch.object(whatsapp.httpx, "post") as post,
+    ):
+        post.return_value.status_code = 200
+        whatsapp.process_message(message)
+    receipt, answer = (call.kwargs["json"] for call in post.call_args_list)
+    assert receipt == {
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": "wamid.5",
+        "typing_indicator": {"type": "text"},
+    }
+    assert answer["to"] == "22890000000"
+    assert answer["text"]["body"] == "Bonjour"
+    assert post.call_args_list[0].args[0].endswith("/123/messages")
+
+
+def test_whatsapp_still_answers_when_the_read_receipt_fails(monkeypatch, fake_redis):
+    monkeypatch.setenv("WHATSAPP_TOKEN", "token")
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "123")
+    message = {"from": "22890000000", "id": "wamid.6", "type": "text", "text": {"body": "Salut"}}
+    with (
+        patch.object(core, "handle_text", return_value=["Bonjour"]),
+        patch.object(whatsapp, "acknowledge", wraps=whatsapp.acknowledge),
+        patch.object(whatsapp.httpx, "post", side_effect=[OSError("down"), None]) as post,
+        patch.object(whatsapp, "send") as send,
+    ):
+        whatsapp.process_message(message)
+    assert post.call_count == 1  # the receipt only: send is patched
+    send.assert_called_once_with("22890000000", ["Bonjour"])
+
+
+def test_whatsapp_logs_a_refused_send(monkeypatch, caplog):
+    monkeypatch.setenv("WHATSAPP_TOKEN", "token")
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "123")
+    with patch.object(whatsapp.httpx, "post") as post:
+        post.return_value.status_code = 401
+        post.return_value.text = '{"error": {"message": "Session has expired"}}'
+        with caplog.at_level("ERROR", logger="togolm.bots"):
+            whatsapp.send("22890000000", ["Bonjour"])
+    assert "WhatsApp send refused (401)" in caplog.text
+    assert "Session has expired" in caplog.text
+    assert "token" not in caplog.text
+
+
 # ── Links in Telegram answers ────────────────────────────────────────────────
 
 
