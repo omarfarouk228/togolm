@@ -135,6 +135,7 @@ class LegalPdfSpider(BaseTogoSpider):
         "ROBOTSTXT_OBEY": False,  # Some PDF servers don't have robots.txt
         # Allow large PDF downloads (up to 50 MB)
         "DOWNLOAD_MAXSIZE": 50 * 1024 * 1024,
+        "DOWNLOAD_TIMEOUT": 120,  # large PDFs from slow servers (project default: 30 s)
         "DEFAULT_REQUEST_HEADERS": {
             "Accept": "application/pdf,text/html,*/*;q=0.8",
             "Accept-Language": "fr-FR,fr;q=0.9",

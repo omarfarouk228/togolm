@@ -103,15 +103,15 @@ class RepubliquetogolaisSpider(BaseTogoSpider):
                     yield scrapy.Request(url.strip(), callback=self.parse_article)
             return
         # Collect article links from listing page
-        articles_found = 0
+        articles = []
         for href in response.css("a::attr(href)").getall():
             url = urljoin(response.url, href)
             if self._is_article_url(url):
                 yield scrapy.Request(url, callback=self.parse_article, priority=10)
-                articles_found += 1
+                articles.append(url)
 
         # Joomla pagination: ?start=N
-        if articles_found > 0:
+        if articles and self.should_paginate(articles):
             parsed = urlparse(response.url)
             qs = parse_qs(parsed.query)
             current_start = int(qs.get("start", [0])[0])
