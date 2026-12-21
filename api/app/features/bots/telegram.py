@@ -37,8 +37,28 @@ def _call(method: str, **payload) -> dict:
     return response.json()
 
 
+def menu_keyboard() -> dict:
+    """Buttons under the input field; a tap sends the label as a message."""
+    labels = [label for _, rows in core.MENU_SECTIONS for _, label, _ in rows]
+    return {
+        "keyboard": [[{"text": t} for t in labels[i : i + 2]] for i in range(0, len(labels), 2)],
+        "resize_keyboard": True,
+        "one_time_keyboard": True,
+        "input_field_placeholder": "Votre question sur le Togo",
+    }
+
+
 def send(chat_id: int, texts: list[str]) -> None:
     for text in texts:
+        if text == core.MENU:
+            _call(
+                "sendMessage",
+                chat_id=chat_id,
+                text=core.to_telegram_html(core.MENU_INTRO),
+                parse_mode="HTML",
+                reply_markup=menu_keyboard(),
+            )
+            continue
         result = _call(
             "sendMessage",
             chat_id=chat_id,
@@ -103,7 +123,7 @@ def process_update(update: dict) -> None:
         elif message.get("text"):
             replies = core.handle_text("telegram", user_id, message["text"], "html")
         else:
-            replies = [core.WELCOME]
+            replies = [core.MENU]
         send(chat_id, replies)
         for answer in answers:
             _call("sendChatAction", chat_id=chat_id, action="record_voice")

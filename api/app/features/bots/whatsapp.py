@@ -63,11 +63,44 @@ def _post_message(payload: dict) -> bool:
     return True
 
 
+def menu_message(to: str) -> dict:
+    """The welcome with a "Menu" button that opens the list of choices."""
+    return {
+        "messaging_product": "whatsapp",
+        "to": to,
+        "type": "interactive",
+        "interactive": {
+            "type": "list",
+            "body": {"text": core.to_whatsapp(core.MENU_INTRO)},
+            "footer": {"text": "togolm.com"},
+            "action": {
+                "button": core.MENU_BUTTON,
+                "sections": [
+                    {
+                        "title": title[:24],
+                        "rows": [
+                            {
+                                "id": core.MENU_PREFIX + key,
+                                "title": label[:24],
+                                "description": description[:72],
+                            }
+                            for key, label, description in rows
+                        ],
+                    }
+                    for title, rows in core.MENU_SECTIONS
+                ],
+            },
+        },
+    }
+
+
 def send(to: str, texts: list[str]) -> bool:
     """Free-form messages; False when Meta refused one of them."""
     sent = [
         _post_message(
-            {
+            menu_message(to)
+            if text == core.MENU
+            else {
                 "messaging_product": "whatsapp",
                 "to": to,
                 "type": "text",
@@ -153,7 +186,7 @@ def _button_replies(sender: str, payload: str) -> list[str]:
     if action == whatsapp_templates.SHOW_PREFIX:
         text = service.digest_since("whatsapp", sender, sub_id, since, "whatsapp")
         return [text or "Ces documents ne sont plus disponibles."]
-    return [core.to_whatsapp(core.WELCOME)]
+    return [core.MENU]
 
 
 def acknowledge(message_id: str) -> None:
@@ -218,8 +251,12 @@ def process_message(message: dict) -> None:
             )
         elif message.get("type") == "button":
             replies = _button_replies(sender, (message.get("button") or {}).get("payload", ""))
+        elif message.get("type") == "interactive":
+            interactive = message.get("interactive") or {}
+            choice = interactive.get("list_reply") or interactive.get("button_reply") or {}
+            replies = core.menu_reply("whatsapp", sender, choice.get("id", ""), "whatsapp")
         else:
-            replies = [core.to_whatsapp(core.WELCOME)]
+            replies = [core.MENU]
         send(sender, replies)
         for answer in answers:
             if spoken := core.spoken_answer(answer):

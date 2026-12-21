@@ -17,6 +17,7 @@ import httpx
 WEBHOOK_URL = os.getenv("TELEGRAM_WEBHOOK_URL", "https://api.togolm.com/v1/bots/telegram/webhook")
 COMMANDS = [
     ("aide", "Comment utiliser TogoLM"),
+    ("menu", "Menu : langue, alertes, nouvelle conversation"),
     ("fr", "Réponses en français"),
     ("ee", "Réponses en éwé (expérimental)"),
     ("kbp", "Réponses en kabiyè (expérimental)"),
