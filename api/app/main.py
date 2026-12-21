@@ -32,6 +32,8 @@ load_dotenv()  # must run before any module that reads os.getenv()
 import psycopg2  # noqa: E402
 import psycopg2.pool  # noqa: E402
 from fastapi import Depends, FastAPI, Request  # noqa: E402
+from fastapi.encoders import jsonable_encoder  # noqa: E402
+from fastapi.exceptions import RequestValidationError  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
@@ -93,6 +95,27 @@ def database_unavailable(request: Request, exc: Exception) -> JSONResponse:
         status_code=503,
         content={"detail": "Service temporarily unavailable, retry shortly."},
         headers={"Retry-After": "5"},
+    )
+
+
+def _printable(value):
+    """Validation errors echo the rejected input. A body that is not JSON
+    (a file sent as multipart, for instance) comes back as bytes, which the
+    default handler cannot encode: the client got a 500 instead of a 422."""
+    if isinstance(value, bytes):
+        return f"<{len(value)} bytes, not JSON>"
+    if isinstance(value, dict):
+        return {k: _printable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_printable(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={"detail": jsonable_encoder(_printable(list(exc.errors())))},
     )
 
 
