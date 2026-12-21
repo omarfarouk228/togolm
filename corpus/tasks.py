@@ -634,3 +634,18 @@ def send_alert_digests(self) -> dict:
     from api.app.features.alerts.service import send_digests
 
     return send_digests()
+
+
+@app.task(bind=True, max_retries=0, soft_time_limit=240, time_limit=270)
+def check_channels(self) -> list:
+    """Health of the site, API, Telegram and WhatsApp; e-mail when one goes
+    down or comes back (api/app/features/admin/usage.py)."""
+    _ensure_project_on_path()
+    from api.app.features.admin.usage import check_channels as run_checks
+    from db import get_conn
+
+    conn = get_conn()
+    try:
+        return run_checks(conn)
+    finally:
+        conn.close()

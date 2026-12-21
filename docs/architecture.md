@@ -218,7 +218,7 @@ Compteurs Redis `INCR` + `EXPIRE`, atomiques entre workers. En cas de panne Redi
 
 ### 5.3 Bots et alertes
 
-Les bots Telegram (@TogoLMBot) et WhatsApp (+228 71 22 26 17) passent par le même moteur que l'API. Ils acceptent le texte et les messages vocaux, limitent chaque utilisateur à `BOT_DAILY_LIMIT` questions par jour (30 par défaut) et gèrent `/alerte <sujet>`. Sur WhatsApp, les alertes partent avec le modèle de message approuvé `togolm_alerte`.
+Les bots Telegram (@TogoLMBot) et WhatsApp (+228 99 17 92 70) passent par le même moteur que l'API. Ils acceptent le texte et les messages vocaux, limitent chaque utilisateur à `BOT_DAILY_LIMIT` questions par jour (30 par défaut) et gèrent `/alerte <sujet>`. Sur WhatsApp, les alertes partent avec le modèle de message approuvé `togolm_alerte`.
 
 ### 5.4 Paiements
 

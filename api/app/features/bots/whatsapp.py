@@ -25,6 +25,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 
 from api.app.features.bots import core, whatsapp_templates
+from api.app.features.query.querylog import log_event
 
 logger = logging.getLogger("togolm.bots")
 router = APIRouter(tags=["Bots"], include_in_schema=False)
@@ -57,15 +58,49 @@ def _post_message(payload: dict) -> bool:
         # unknown number): without this line the answer is lost and nothing
         # says why.
         logger.error("WhatsApp send refused (%s): %s", response.status_code, response.text[:500])
+        log_event("whatsapp", "send_refused", f"{response.status_code} {response.text[:300]}")
         return False
     return True
+
+
+def menu_message(to: str) -> dict:
+    """The welcome with a "Menu" button that opens the list of choices."""
+    return {
+        "messaging_product": "whatsapp",
+        "to": to,
+        "type": "interactive",
+        "interactive": {
+            "type": "list",
+            "body": {"text": core.to_whatsapp(core.MENU_INTRO)},
+            "footer": {"text": "togolm.com"},
+            "action": {
+                "button": core.MENU_BUTTON,
+                "sections": [
+                    {
+                        "title": title[:24],
+                        "rows": [
+                            {
+                                "id": core.MENU_PREFIX + key,
+                                "title": label[:24],
+                                "description": description[:72],
+                            }
+                            for key, label, description in rows
+                        ],
+                    }
+                    for title, rows in core.MENU_SECTIONS
+                ],
+            },
+        },
+    }
 
 
 def send(to: str, texts: list[str]) -> bool:
     """Free-form messages; False when Meta refused one of them."""
     sent = [
         _post_message(
-            {
+            menu_message(to)
+            if text == core.MENU
+            else {
                 "messaging_product": "whatsapp",
                 "to": to,
                 "type": "text",
@@ -88,6 +123,7 @@ def send_audio(to: str, audio: bytes) -> bool:
     )
     if response.status_code >= 400:
         logger.error("WhatsApp audio refused (%s): %s", response.status_code, response.text[:500])
+        log_event("whatsapp", "send_refused", f"audio {response.status_code} {response.text[:300]}")
         return False
     return _post_message(
         {
@@ -150,7 +186,7 @@ def _button_replies(sender: str, payload: str) -> list[str]:
     if action == whatsapp_templates.SHOW_PREFIX:
         text = service.digest_since("whatsapp", sender, sub_id, since, "whatsapp")
         return [text or "Ces documents ne sont plus disponibles."]
-    return [core.to_whatsapp(core.WELCOME)]
+    return [core.MENU]
 
 
 def acknowledge(message_id: str) -> None:
@@ -215,14 +251,19 @@ def process_message(message: dict) -> None:
             )
         elif message.get("type") == "button":
             replies = _button_replies(sender, (message.get("button") or {}).get("payload", ""))
+        elif message.get("type") == "interactive":
+            interactive = message.get("interactive") or {}
+            choice = interactive.get("list_reply") or interactive.get("button_reply") or {}
+            replies = core.menu_reply("whatsapp", sender, choice.get("id", ""), "whatsapp")
         else:
-            replies = [core.to_whatsapp(core.WELCOME)]
+            replies = [core.MENU]
         send(sender, replies)
         for answer in answers:
             if spoken := core.spoken_answer(answer):
                 send_audio(sender, spoken)
-    except Exception:
+    except Exception as exc:
         logger.exception("WhatsApp message failed")
+        log_event("whatsapp", "error", type(exc).__name__)
 
 
 def signature_valid(body: bytes, signature: str | None) -> bool:
@@ -260,4 +301,7 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
                 # Accepted by Meta, then not delivered: only reported here.
                 if status.get("status") == "failed":
                     logger.error("WhatsApp delivery failed: %s", str(status.get("errors"))[:500])
+                    background_tasks.add_task(
+                        log_event, "whatsapp", "delivery_failed", str(status.get("errors"))[:300]
+                    )
     return {"ok": True}

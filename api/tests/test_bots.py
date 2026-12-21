@@ -43,6 +43,7 @@ class FakeRedis:
 
     def delete(self, k):
         self.lists.pop(k, None)
+        self.kv.pop(k, None)
 
     def expire(self, k, ttl):
         pass
@@ -94,7 +95,7 @@ def test_answer_rendering_adds_sources_and_splits_long_texts():
 
 
 def test_commands_set_language_and_reset_history(fake_redis):
-    assert core.handle_text("telegram", "42", "/start", "html")[0].startswith("Bonjour")
+    assert core.handle_text("telegram", "42", "/start", "html") == [core.MENU]
     assert "éwé" in core.handle_text("telegram", "42", "/ee", "html")[0]
     assert core.get_language("telegram", "42") == "ee"
     core._remember("telegram", "42", "Question ?", "Réponse.")
@@ -308,13 +309,78 @@ def test_whatsapp_logs_a_refused_send(monkeypatch, caplog):
     "text",
     ["Bonjour", "bonsoir !", "Salut TogoLM", "Qui es-tu ?", "Bonjour, qui êtes-vous ?", "menu"],
 )
-def test_a_greeting_gets_the_welcome_message_with_the_commands(fake_redis, text):
+def test_a_greeting_gets_the_welcome_menu(fake_redis, text):
     with patch.object(core, "_ask") as ask:
-        reply = core.handle_text("whatsapp", "228900", text, "whatsapp")[0]
+        assert core.handle_text("whatsapp", "228900", text, "whatsapp") == [core.MENU]
     ask.assert_not_called()
+
+
+def test_commands_to_type_are_still_listed_on_request(fake_redis):
+    reply = core.handle_text("whatsapp", "228900", "/commandes", "whatsapp")[0]
     for command in ("/fr", "/ee", "/kbp", "/en", "/alerte", "/alertes", "/stopalertes", "/nouveau"):
         assert command in reply
     assert "*Alertes chaque matin*" in reply and "**" not in reply
+
+
+def test_a_channel_without_menu_gets_the_commands_as_text(fake_redis):
+    reply = core.handle_text("demo", "1", "Bonjour", "whatsapp")[0]
+    assert reply != core.MENU and "/alerte" in reply
+
+
+def test_whatsapp_menu_is_a_list_within_meta_limits():
+    payload = whatsapp.menu_message("22890000000")
+    interactive = payload["interactive"]
+    assert payload["type"] == "interactive" and interactive["type"] == "list"
+    assert interactive["action"]["button"] == "Menu"
+    rows = [r for section in interactive["action"]["sections"] for r in section["rows"]]
+    assert len(rows) <= 10
+    assert len({r["id"] for r in rows}) == len(rows)
+    assert all(len(r["title"]) <= 24 and len(r["description"]) <= 72 for r in rows)
+    assert all(len(s["title"]) <= 24 for s in interactive["action"]["sections"])
+    assert "/alerte" not in interactive["body"]["text"]
+
+
+def test_send_turns_the_menu_marker_into_the_list():
+    with patch.object(whatsapp, "_post_message", return_value=True) as post:
+        whatsapp.send("22890000000", [core.MENU, "Texte"])
+    first, second = (c.args[0] for c in post.call_args_list)
+    assert first["type"] == "interactive" and second["type"] == "text"
+
+
+def test_whatsapp_list_choice_sets_the_language(fake_redis):
+    replies = core.menu_reply("whatsapp", "228900", "menu:ee", "whatsapp")
+    assert "éwé" in replies[0]
+    assert core.get_language("whatsapp", "228900") == "ee"
+
+
+def test_telegram_keyboard_label_sets_the_language(fake_redis):
+    assert "kabiyè" in core.handle_text("telegram", "42", "Kabiyè", "html")[0]
+    assert core.get_language("telegram", "42") == "kbp"
+    keyboard = telegram.menu_keyboard()["keyboard"]
+    assert [b["text"] for row in keyboard for b in row][:2] == ["Français", "Éwé"]
+
+
+def test_create_alert_from_the_menu_takes_the_next_message_as_subject(fake_redis):
+    assert core.menu_reply("whatsapp", "228900", "menu:alerte", "whatsapp") == [
+        core.to_whatsapp(core.ALERT_PROMPT)
+    ]
+    sub = {"query": "concours fonction publique"}
+    with (
+        patch("api.app.features.alerts.service.create", return_value=sub) as create,
+        patch.object(core, "_ask") as ask,
+    ):
+        reply = core.handle_text("whatsapp", "228900", "concours fonction publique", "whatsapp")
+        assert "Alerte créée" in reply[0]
+        create.assert_called_once_with("whatsapp", "228900", "concours fonction publique")
+        ask.assert_not_called()
+        # Only the next message: the one after is a question again.
+        with patch.object(core, "_within_quota", return_value=True):
+            core.handle_text("whatsapp", "228900", "Prix du passeport ?", "whatsapp")
+        ask.assert_called_once()
+
+
+def test_unknown_menu_id_shows_the_menu_again(fake_redis):
+    assert core.menu_reply("whatsapp", "228900", "menu:nimporte", "whatsapp") == [core.MENU]
 
 
 def test_a_greeting_followed_by_a_question_is_answered(fake_redis):
@@ -447,3 +513,19 @@ def test_rendering_trusts_the_hosts_of_the_answers_own_sources():
     (message,) = core.render(answer, "html")
     assert '<a href="https://lomeinfos.com/a">l\'article</a>' in message
     assert "ce site (https://ailleurs.example/b)" in message
+
+
+def test_whatsapp_list_reply_message_is_routed_to_the_menu(fake_redis):
+    message = {
+        "from": "22890000000",
+        "id": "wamid.menu1",
+        "type": "interactive",
+        "interactive": {"type": "list_reply", "list_reply": {"id": "menu:fr", "title": "Français"}},
+    }
+    with (
+        patch.object(whatsapp, "acknowledge"),
+        patch.object(whatsapp, "send") as send,
+    ):
+        whatsapp.process_message(message)
+    replies = send.call_args.args[1]
+    assert "français" in replies[0]

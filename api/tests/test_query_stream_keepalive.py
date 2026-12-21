@@ -87,7 +87,7 @@ def _types(events: list) -> list[str]:
 
 def _text_stream(**body):
     request = QueryRequest(**{"question": QUESTION, **body})
-    return query_router._stream_text_query(request, None, 0.0)
+    return query_router._stream_text_query(request, None, 0.0, {})
 
 
 def _answer(*events):
@@ -292,7 +292,7 @@ class TestHeartbeat:
         ):
             request = QueryRequest(question="Que dit ce document ?", image=FAKE_IMAGE)
             seen = []
-            for frame in query_router._stream_image_query(request, None, 0.0):
+            for frame in query_router._stream_image_query(request, None, 0.0, {}):
                 seen.append(_event(frame))
                 if seen[-3:] == [{"type": "status", "stage": "analyzing"}] * 3:
                     image_understood.set()
