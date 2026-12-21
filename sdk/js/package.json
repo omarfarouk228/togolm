@@ -1,6 +1,6 @@
 {
   "name": "@togolm/sdk",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Minimal JavaScript/TypeScript client for the TogoLM API",
   "type": "module",
   "main": "src/index.js",

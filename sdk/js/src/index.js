@@ -9,6 +9,14 @@ export class TogoLMError extends Error {
   }
 }
 
+/** Bytes (Uint8Array, ArrayBuffer or Node Buffer) to the API's base64 attachment. */
+function attachment({ data, mimeType }) {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { mime_type: mimeType, data: btoa(binary) };
+}
+
 export class TogoLM {
   /**
    * @param {{ apiKey?: string, baseUrl?: string }} [options]
@@ -24,14 +32,16 @@ export class TogoLM {
     return headers;
   }
 
-  async _request(method, path, { params, body } = {}) {
+  _url(path, params) {
     const url = new URL(this.baseUrl + path);
-    if (params) {
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined) url.searchParams.set(key, value);
-      }
+    for (const [key, value] of Object.entries(params ?? {})) {
+      if (value !== undefined && value !== null) url.searchParams.set(key, value);
     }
-    const res = await fetch(url, {
+    return url;
+  }
+
+  async _fetch(method, path, { params, body } = {}) {
+    const res = await fetch(this._url(path, params), {
       method,
       headers: this._headers(),
       body: body ? JSON.stringify(body) : undefined,
@@ -40,17 +50,22 @@ export class TogoLM {
       const text = await res.text().catch(() => "");
       throw new TogoLMError(`TogoLM API error: ${res.status}`, res.status, text);
     }
-    return res.json();
+    return res;
   }
+
+  async _request(method, path, { params, body } = {}) {
+    return (await this._fetch(method, path, { params, body })).json();
+  }
+
 
   /**
    * RAG query, full (non-streamed) response.
    * `history` is a list of {role: "user"|"assistant", content: string}, oldest
    * first, for multi-turn conversations (max 20 messages).
    */
-  query({ question, category, language, maxTokens, history }) {
+  query({ question, category, language, maxTokens, history, image }) {
     return this._request("POST", "/query", {
-      body: { question, category, language, max_tokens: maxTokens, history },
+      body: { question, category, language, max_tokens: maxTokens, history, image: image && attachment(image) },
     });
   }
 
@@ -99,8 +114,8 @@ export class TogoLM {
   }
 
   /** Full-text search over the corpus. */
-  search(q) {
-    return this._request("GET", "/search", { params: { q } });
+  search(q, { category, source, limit } = {}) {
+    return this._request("GET", "/search", { params: { q, category, source, limit } });
   }
 
   /** List available corpus categories. */
@@ -125,6 +140,45 @@ export class TogoLM {
     return this._request("GET", `/documents/${id}`);
   }
 
+  /** Most recently added documents. */
+  recentDocuments({ limit } = {}) {
+    return this._request("GET", "/documents/recent", { params: { limit } });
+  }
+
+  /** Step-by-step administrative procedures (documents to bring, cost, office). */
+  procedures({ q, limit, offset } = {}) {
+    return this._request("GET", "/procedures", { params: { q, limit, offset } });
+  }
+
+  /** One procedure card. */
+  procedure(id) {
+    return this._request("GET", `/procedures/${id}`);
+  }
+
+  /**
+   * Read a text aloud: MP3 bytes. Languages: fr, en, ee (Ewe), kbp (Kabiye).
+   * `part` 0 returns a short first part (ready sooner) and 1 the rest, which is
+   * null when there is none. Without `part`, the whole text is read.
+   * @returns {Promise<Uint8Array | null>}
+   */
+  async speech({ text, language = "fr", part }) {
+    const res = await this._fetch("POST", "/speech", { body: { text, language, part } });
+    if (res.status === 204) return null;
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
+  /** Transcribe a short voice recording (fr, ee, kbp). `audio` is bytes. */
+  transcribe({ audio, mimeType = "audio/mpeg", language = "fr" }) {
+    return this._request("POST", "/transcribe", {
+      body: { audio: attachment({ data: audio, mimeType }), language },
+    });
+  }
+
+  /** Get the new public documents on a topic every morning by e-mail (confirmation link sent first). */
+  createAlert({ email, query, category }) {
+    return this._request("POST", "/alerts", { body: { email, query, category } });
+  }
+
   /** Request a free API key. The plain-text key is returned once — save it immediately. */
   registerKey({ email, name, useCase }) {
     return this._request("POST", "/auth/register", {
@@ -135,6 +189,40 @@ export class TogoLM {
   /** Current API key info and usage. */
   me() {
     return this._request("GET", "/auth/me");
+  }
+
+  /** Daily usage of the current API key. */
+  usage({ days } = {}) {
+    return this._request("GET", "/auth/usage", { params: { days } });
+  }
+
+  /** Replace the current API key with a new one (returned once); the client switches to it. */
+  async rotateKey() {
+    const result = await this._request("POST", "/auth/keys/rotate");
+    if (result.api_key) this.apiKey = result.api_key;
+    return result;
+  }
+
+  /** Paid plans on sale (price in FCFA per month, daily quota). */
+  plans() {
+    return this._request("GET", "/billing/plans");
+  }
+
+  /** Pay a plan by mobile money (network "FLOOZ" or "TMONEY"); confirm on the phone, then follow it with payment(). */
+  checkout({ plan, phone, network, months = 1 }) {
+    return this._request("POST", "/billing/checkout", {
+      body: { plan, phone, network: network.toUpperCase(), months },
+    });
+  }
+
+  /** Payments made with the current API key. */
+  payments() {
+    return this._request("GET", "/billing/payments");
+  }
+
+  /** Status of one payment. */
+  payment(identifier) {
+    return this._request("GET", `/billing/payments/${identifier}`);
   }
 }
 

@@ -76,6 +76,18 @@ except TogoLMError as err:
     print(err.status, err.body)
 ```
 
+### Spoken answers
+
+```python
+answer = client.query("Comment payer le casier judiciaire au Togo ?", language="ee")["answer"]
+mp3 = client.speech(answer, language="ee")  # Ewe and Kabiye voices skip digits
+open("reponse.mp3", "wb").write(mp3)
+```
+
+### Timeout
+
+Answers can take 10 to 30 s; the default timeout is 120 s: `TogoLM(timeout=60)` to change it.
+
 ### Context manager
 
 `TogoLM` holds an `httpx.Client`; use it as a context manager to close it automatically:
@@ -89,16 +101,26 @@ with TogoLM(api_key="your_api_key") as client:
 
 | Method | Description |
 |--------|-------------|
-| `query(question, category=None, language=None, max_tokens=None, history=None)` | RAG query, full response |
+| `query(question, category=None, language=None, max_tokens=None, history=None, image=None)` | RAG query, full response (`image` = `(bytes, mime_type)`; may include a `procedure` card) |
 | `query_stream(question, category=None, language=None, max_tokens=None, history=None)` | RAG query, SSE stream (generator) |
 | `embed(text)` | Generate an embedding vector |
-| `search(q)` | Full-text search over the corpus |
+| `search(q, category=None, source=None, limit=None)` | Full-text search over the corpus |
 | `categories()` | List available corpus categories |
 | `stats()` | Public corpus statistics |
 | `documents(page=None, page_size=None, category=None, source=None, language=None)` | Paginated document list |
 | `document(doc_id)` | Document detail, including chunks |
+| `recent_documents(limit=None)` | Most recently added documents |
+| `procedures(q=None, limit=None, offset=None)` / `procedure(id)` | Step-by-step administrative procedures |
+| `speech(text, language="fr", part=None)` | Read a text aloud, MP3 bytes (`fr`, `en`, `ee`, `kbp`) |
+| `transcribe(audio, mime_type="audio/mpeg", language="fr")` | Transcribe a voice recording |
+| `create_alert(email, query, category=None)` | Morning e-mail alert on a topic (confirmation link first) |
 | `register_key(email, name, use_case=None)` | Request a free API key |
 | `me()` | Current API key info and usage |
+| `usage(days=None)` | Daily usage of the current key |
+| `rotate_key()` | Replace the current key (the client switches to the new one) |
+| `plans()` | Paid plans on sale (FCFA per month, daily quota) |
+| `checkout(plan, phone, network, months=1)` | Pay a plan by Flooz or TMoney |
+| `payments()` / `payment(identifier)` | Payments of the current key |
 | `close()` | Close the underlying HTTP client |
 
 Full request/response shapes: [API reference](https://github.com/omarfarouk228/togolm/blob/main/docs/api-reference.md).
