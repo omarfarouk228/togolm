@@ -170,6 +170,9 @@ def test_whatsapp_down_then_up_sends_one_mail_each(monkeypatch, marker):
 
     sent = MagicMock()
     with (
+        # Only Meta's answer decides here: other tests leave refused sends and
+        # failed questions in the database (counted in the next two tests).
+        patch.object(usage, "_recent", return_value=0),
         patch.object(usage.httpx, "get", side_effect=fake_get),
         patch("api.app.features.alerts.mail.email_configured", return_value=True),
         patch("api.app.features.alerts.mail.send_email", sent),
@@ -208,10 +211,11 @@ def test_refused_sends_put_whatsapp_down(monkeypatch, marker):
 
 
 def test_many_failed_questions_put_a_channel_down(marker):
+    # "demo": no other test logs there, so these are the only questions counted.
     for _ in range(6):
-        _log(marker, "api", status="error", error="x")
+        _log(marker, "demo", status="error", error="x")
     conn = get_conn()
-    status, _ = usage._check_errors(conn, "api", usage.datetime.datetime(2000, 1, 1))
+    status, _ = usage._check_errors(conn, "demo", usage.datetime.datetime(2000, 1, 1))
     conn.close()
     assert status == "down"
 
