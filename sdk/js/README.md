@@ -81,19 +81,36 @@ try {
 }
 ```
 
+### Spoken answers
+
+```js
+const { answer } = await client.query({ question: "Comment payer le casier judiciaire au Togo ?", language: "ee" });
+const mp3 = await client.speech({ text: answer, language: "ee" }); // Ewe and Kabiye voices skip digits
+```
+
 ## All methods
 
 | Method | Description |
 |--------|-------------|
-| `query({ question, category?, language?, maxTokens?, history? })` | RAG query, full response |
+| `query({ question, category?, language?, maxTokens?, history?, image? })` | RAG query, full response (`image` = `{ data, mimeType }`; may include a `procedure` card) |
 | `queryStream({ question, category?, language?, maxTokens?, history? })` | RAG query, SSE stream (async generator) |
 | `embed(text)` | Generate an embedding vector |
-| `search(q)` | Full-text search over the corpus |
+| `search(q, { category?, source?, limit? })` | Full-text search over the corpus |
 | `categories()` | List available corpus categories |
 | `stats()` | Public corpus statistics |
 | `documents({ page?, pageSize?, category?, source?, language? })` | Paginated document list |
 | `document(id)` | Document detail, including chunks |
+| `recentDocuments({ limit? })` | Most recently added documents |
+| `procedures({ q?, limit?, offset? })` / `procedure(id)` | Step-by-step administrative procedures |
+| `speech({ text, language?, part? })` | Read a text aloud, MP3 bytes (`fr`, `en`, `ee`, `kbp`) |
+| `transcribe({ audio, mimeType?, language? })` | Transcribe a voice recording |
+| `createAlert({ email, query, category? })` | Morning e-mail alert on a topic (confirmation link first) |
 | `registerKey({ email, name, useCase? })` | Request a free API key |
 | `me()` | Current API key info and usage |
+| `usage({ days? })` | Daily usage of the current key |
+| `rotateKey()` | Replace the current key (the client switches to the new one) |
+| `plans()` | Paid plans on sale (FCFA per month, daily quota) |
+| `checkout({ plan, phone, network, months? })` | Pay a plan by Flooz or TMoney |
+| `payments()` / `payment(identifier)` | Payments of the current key |
 
 Full request/response shapes: [API reference](https://github.com/omarfarouk228/togolm/blob/main/docs/api-reference.md).
