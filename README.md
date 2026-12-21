@@ -15,13 +15,13 @@ TogoLM is an open-source AI knowledge layer for Togo — a complete pipeline fro
 
 | Layer | Description |
 |-------|-------------|
-| **Corpus** | 99 000+ structured Togolese documents (laws, official journal, government data, press, education, health) from 59 sources, in French, Éwé and Kabiyè |
+| **Corpus** | 114 000+ structured Togolese documents (laws, official journal, government data, press, education, health) from 60 sources, in French, Éwé and Kabiyè, about 760 000 searchable extracts |
 | **RAG Engine** | Retrieval-Augmented Generation over the Togolese corpus |
 | **Public API** | REST endpoints consumable by any developer or app: JSON or streamed (SSE) answers, voice transcription, image questions |
 | **Procedure cards** | Exact cost, delay and documents to bring for administrative procedures (service-public.gouv.tg, investirautogo.tg), attached to answers |
-| **Bots** | Telegram and WhatsApp bots answering from the same RAG engine |
-| **Alerts** | Daily e-mail of new public documents on a topic (double opt-in) |
-| **Billing** | Paid plans through PayGate Global (Flooz, T-Money) |
+| **Bots** | Telegram (@TogoLMBot) and WhatsApp bots answering from the same RAG engine, text or voice, with `/alerte <topic>` subscriptions |
+| **Alerts** | Daily digest of new public documents on a topic, by e-mail (double opt-in), WhatsApp or Telegram |
+| **Billing** | Paid plans through PayGate Global (Flooz, T-Money): Developer 5 000 FCFA/month, Institution 50 000 FCFA/month |
 | **Admin API** | Protected endpoints for corpus management, API key CRUD, query analytics |
 | **Fine-tuned LLM** | Mistral 7B adapted to the Togolese context (training in progress) |
 | **SDKs** | Official JS/TS and Python clients (`sdk/`) for the public API |
@@ -38,7 +38,7 @@ Togolese public data is scattered across dozens of government portals and absent
 togolm/
 ├── corpus/
 │   ├── scrapers/
-│   │   └── spiders/          # 44 Scrapy spiders, one per source or family of sources
+│   │   └── spiders/          # 42 Scrapy spiders, one per source or family of sources
 │   └── datasets/             # Scraped JSONL files (gitignored)
 ├── rag/
 │   ├── generation/           # LangChain LCEL chains, prompts, LLM config
@@ -274,10 +274,12 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 | `PUBLIC_API_URL` | Base URL used in alert confirmation links |
 | `PAYGATE_API_KEY` | PayGate Global payments |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` | Telegram bot |
-| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | WhatsApp bot (then run `scripts/bots/whatsapp_setup.py` once to point the number's webhook at the API, and with `--templates` to submit the alert template to Meta) |
+| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | WhatsApp bot (then run `scripts/bots/whatsapp_setup.py` once to point the number's webhook at the API, and with `--templates` to submit the alert template to Meta) |
 | `YODI_API_KEY` | Éwé and Kabiyè voices from yodi.tg, used if the built-in Meta MMS voices fail |
 | `MMS_TTS_ENABLED` | `0` turns off the Meta MMS voices (CC-BY-NC 4.0 licence); default on |
 | `SPEECH_DAILY_LIMIT` | Spoken answers synthesized per day, all users (default 1000) |
+| `GEMINI_TTS_VOICE`, `MMS_THREADS` | French/English voice (default `Kore`), CPU threads for the MMS voices (default 2) |
+| `EMBED_DAILY_BUDGET` | Texts embedded per day (default 1000, `0` = unlimited) |
 | `BOT_DAILY_LIMIT` | Questions per bot user per day (default 30) |
 | `RAG_HNSW_EF_SEARCH`, `RAG_CONTEXT_NEIGHBORS` | Retrieval tuning |
 
@@ -287,10 +289,10 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 
 | Backend | Model | Requires |
 |---------|-------|----------|
-| Local (default) | `paraphrase-multilingual-MiniLM-L12-v2` | Nothing (auto-downloaded ~120 MB) |
-| Gemini | `gemini-embedding-001` (384-dim) | `GEMINI_API_KEY` in `.env` |
+| Gemini (production) | `gemini-embedding-001`, truncated to 384 dims | `GEMINI_API_KEY` |
+| Local fallback | `paraphrase-multilingual-MiniLM-L12-v2` (384 dims) | Nothing (auto-downloaded ~120 MB) |
 
-The embedder auto-selects based on the presence of a valid `GEMINI_API_KEY`.
+Every vector has 384 dimensions, and `chunks.embedding_model` records which model wrote it, so the two never get mixed at search time. Crawls only ingest text: the Celery task `embed_pending_chunks` (every 15 minutes) is the single writer of vectors and drains the backlog in bounded batches. `EMBED_DAILY_BUDGET` caps texts embedded per day (default 1000, `0` = unlimited, for a paid Gemini key).
 
 ---
 
@@ -321,66 +323,67 @@ uv run python -m finetuning.scripts.publish \
 
 ---
 
-## Corpus coverage (99 926 documents, 59 sources)
+## Corpus coverage (114 526 documents  60 sources)
 
-Snapshot of 2026-10-25; live numbers: `GET /v1/stats`. Categories: administrative, legal, education, economy, health, agriculture, politics, press.
+Snapshot of 2026-12-21; live numbers: `GET /v1/stats`. Categories: administrative  legal  education  economy  health  agriculture  politics  press.
 
 | Source | Documents |
 |--------|-----------|
-| icilome.com | 23 143 |
-| atop.tg | 14 699 |
-| togoactualite.com | 13 678 |
-| togofirst.com | 9 541 |
-| lomeinfos.com | 4 363 |
+| icilome.com | 23 458 |
+| atop.tg | 15 313 |
+| togoactualite.com | 13 877 |
+| republiquetogolaise.tg | 11 398 |
+| togofirst.com | 9 838 |
+| lomeinfos.com | 4 364 |
 | jo.gouv.tg | 4 066 |
-| letogolais.com | 2 297 |
-| fr.wikipedia.org | 2 167 |
-| anpetogo.org | 2 041 |
-| savoirnews.net | 2 015 |
-| kbp.wikipedia.org | 1 962 |
+| letogolais.com | 2 917 |
+| anpetogo.org | 2 448 |
+| savoirnews.net | 2 366 |
+| fr.wikipedia.org | 2 185 |
+| republicoftogo.com | 2 015 |
+| kbp.wikipedia.org | 1 963 |
 | edusup.net | 1 801 |
-| republicoftogo.com | 1 424 |
-| campus-togo.com | 1 256 |
-| ee.wikipedia.org | 1 167 |
-| togo24.tg | 1 150 |
-| finances.gouv.tg | 1 109 |
-| environnement.gouv.tg | 1 102 |
-| republiquetogolaise.tg | 971 |
-| sante-assurances.gouv.tg | 707 |
-| arcep.tg | 687 |
-| univ-lome.tg | 658 |
-| commerce.gouv.tg | 605 |
-| cnss.tg | 538 |
-| yas.tg | 502 |
-| diplomatie.gouv.tg | 482 |
-| agriculture.gouv.tg | 464 |
-| presidenceduconseil.gouv.tg | 422 |
-| tourisme.gouv.tg | 402 |
-| planification.gouv.tg | 394 |
-| defense.gouv.tg | 366 |
-| numerique.gouv.tg | 356 |
+| ee.wikipedia.org | 1 297 |
+| campus-togo.com | 1 289 |
+| togo24.tg | 1 210 |
+| finances.gouv.tg | 1 179 |
+| environnement.gouv.tg | 1 115 |
+| arcep.tg | 733 |
+| sante-assurances.gouv.tg | 726 |
+| univ-lome.tg | 688 |
+| commerce.gouv.tg | 614 |
+| cnss.tg | 550 |
+| yas.tg | 506 |
+| diplomatie.gouv.tg | 495 |
+| agriculture.gouv.tg | 471 |
+| presidenceduconseil.gouv.tg | 461 |
+| tourisme.gouv.tg | 406 |
+| planification.gouv.tg | 400 |
+| defense.gouv.tg | 373 |
+| numerique.gouv.tg | 361 |
+| education.gouv.tg | 343 |
 | otr.tg | 336 |
-| education.gouv.tg | 334 |
-| togo-port.net | 316 |
-| urbanisme.gouv.tg | 253 |
-| sports.gouv.tg | 239 |
-| justice.gouv.tg | 228 |
+| togo-port.net | 317 |
+| urbanisme.gouv.tg | 257 |
+| justice.gouv.tg | 251 |
+| sports.gouv.tg | 248 |
 | communication.gouv.tg | 213 |
-| ohada.org | 205 |
-| service-public.gouv.tg | 145 |
-| tde.tg | 143 |
+| ohada.org | 210 |
+| dnccp.gouv.tg | 185 |
+| service-public.gouv.tg | 151 |
 | edusup.gouv.tg | 138 |
-| eau.gouv.tg | 133 |
-| securite.gouv.tg | 106 |
+| eau.gouv.tg | 136 |
+| tde.tg | 121 |
+| securite.gouv.tg | 114 |
 | inseed.tg | 103 |
-| legitogo.gouv.tg | 87 |
-| fonctionpublique.gouv.tg | 86 |
+| legitogo.gouv.tg | 91 |
+| fonctionpublique.gouv.tg | 87 |
 | moov-africa.tg | 84 |
-| energie.gouv.tg | 69 |
+| energie.gouv.tg | 76 |
 | investirautogo.tg | 54 |
-| economie.gouv.tg | 49 |
-| transports.gouv.tg | 31 |
-| presidence.gouv.tg | 22 |
+| economie.gouv.tg | 52 |
+| transports.gouv.tg | 34 |
+| presidence.gouv.tg | 25 |
 | assemblee-nationale.tg | 8 |
 | ftf.tg | 4 |
 | inam.tg | 3 |
