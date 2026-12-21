@@ -55,8 +55,7 @@ WELCOME = (
     "/nouveau pour repartir de zéro\n"
     "/aide pour revoir ce message"
 )
-# A bare greeting or "who are you?" gets WELCOME, with the commands: WhatsApp
-# has no /start button and no command menu, so nothing else shows them.
+# A bare greeting or "who are you?" gets the welcome and its menu (MENU).
 _GREETING_RE = re.compile(
     r"(?:(?:bonjour|bonsoir|salut|coucou|hello|hi|hey|slt|bjr|bsr|cc|togolm)[\s!.,]*)+"
     r"|(?:(?:bonjour|bonsoir|salut)[\s!.,]+)?"
@@ -78,6 +77,56 @@ QUOTA_REACHED = (
 FAILURE = "Désolé, je n'ai pas pu répondre pour le moment. Réessayez dans quelques minutes."
 VOICE_FAILED = "Je n'ai pas compris ce message vocal. Pouvez-vous l'écrire ou le réenregistrer ?"
 TOO_SHORT = "Pouvez-vous préciser votre question ?"
+
+# The welcome with a menu instead of commands to type. A reply equal to MENU is
+# a marker: the channel sends MENU_INTRO with its own interactive menu (a
+# WhatsApp list behind a "Menu" button, a Telegram keyboard). Choosing an entry
+# sends its label (Telegram) or its id (WhatsApp), both handled by menu_reply.
+MENU = "\x00menu"
+MENU_CHANNELS = frozenset({"telegram", "whatsapp"})
+MENU_BUTTON = "Menu"
+MENU_INTRO = (
+    "Bonjour ! Je suis TogoLM, l'assistant qui répond à vos questions sur le Togo "
+    "(démarches, lois, santé, éducation, économie, actualité) à partir de sources "
+    "officielles.\n\n"
+    "Posez votre question par écrit ou en message vocal.\n\n"
+    "Touchez « Menu » pour choisir la langue des réponses, recevoir des alertes "
+    "ou repartir de zéro."
+)
+# (section, [(id, label, description)]). WhatsApp limits: 10 rows, a label of
+# 24 characters, a description of 72, a section title of 24.
+MENU_SECTIONS = (
+    (
+        "Langue des réponses",
+        (
+            ("fr", "Français", "Réponses en français"),
+            ("ee", "Éwé", "Réponses en éwé (expérimental)"),
+            ("kbp", "Kabiyè", "Réponses en kabiyè (expérimental)"),
+            ("en", "English", "Answers in English"),
+        ),
+    ),
+    (
+        "Alertes chaque matin",
+        (
+            ("alerte", "Créer une alerte", "Les nouveaux documents publics sur un sujet"),
+            ("alertes", "Mes alertes", "Les sujets que vous suivez"),
+            ("stopalertes", "Arrêter mes alertes", "Ne plus rien recevoir"),
+        ),
+    ),
+    (
+        "Conversation",
+        (
+            ("nouveau", "Nouvelle conversation", "Oublier les messages précédents"),
+            ("commandes", "Commandes à taper", "Les mêmes choix, à écrire soi-même"),
+        ),
+    ),
+)
+MENU_PREFIX = "menu:"
+_MENU_LABELS = {label.casefold(): key for _, rows in MENU_SECTIONS for key, label, _ in rows}
+ALERT_PROMPT = (
+    "Quel sujet voulez-vous suivre ? Écrivez-le simplement, par exemple : "
+    "appel d'offres informatique"
+)
 
 # Hosts a clickable link may point to besides the sources cited for the answer
 # (every *.gouv.tg host is accepted too). These are the sites the corpus is
@@ -336,7 +385,9 @@ def _command(channel: str, user_id: str, text: str) -> str | None:
     word = text.strip().split()[0].lower().lstrip("/").split("@")[0] if text.strip() else ""
     if not text.strip().startswith("/"):
         return None
-    if word in ("start", "aide", "help"):
+    if word in ("start", "aide", "help", "menu"):
+        return MENU
+    if word in ("commandes", "commands"):
         return WELCOME
     if word in LANGUAGES:
         _set_language(channel, user_id, word)
@@ -364,7 +415,40 @@ def _command(channel: str, user_id: str, text: str) -> str | None:
 
         count = service.stop_all(channel, user_id)
         return f"{count} alerte(s) arrêtée(s)." if count else "Aucune alerte en cours."
-    return WELCOME
+    return MENU
+
+
+def menu_choice(channel: str, user_id: str, key: str) -> str:
+    """The reply to a menu entry (its id, without MENU_PREFIX)."""
+    if key == "alerte":
+        try:
+            _redis().set(_key(channel, user_id, "pending_alert"), "1", ex=15 * 60)
+        except Exception:
+            return "Indiquez le sujet suivi, par exemple : /alerte appel d'offres informatique"
+        return ALERT_PROMPT
+    if key not in {k for _, rows in MENU_SECTIONS for k, _, _ in rows}:
+        return MENU
+    return _command(channel, user_id, "/" + key) or MENU
+
+
+def _take_pending_alert(channel: str, user_id: str) -> bool:
+    """True once after "Créer une alerte": the next message is the subject."""
+    try:
+        pipe = _redis().pipeline()
+        pipe.get(_key(channel, user_id, "pending_alert"))
+        pipe.delete(_key(channel, user_id, "pending_alert"))
+        return bool(pipe.execute()[0])
+    except Exception:
+        return False
+
+
+def menu_reply(channel: str, user_id: str, menu_id: str, style: str) -> list[str]:
+    """A tap on a WhatsApp list entry (id "menu:<key>")."""
+    key = menu_id.removeprefix(MENU_PREFIX)
+    reply = menu_choice(channel, user_id, key)
+    if reply == MENU:
+        return [MENU]
+    return [to_telegram_html(reply) if style == "html" else to_whatsapp(reply)]
 
 
 def _alert_command(channel: str, user_id: str, words: list[str]) -> str:
@@ -443,11 +527,24 @@ def handle_text(
     """Replies (already formatted for the channel) to a text message.
     `counted`: the caller already took this question from the daily quota.
     `answers`: receives the answer itself, for a channel that reads it aloud."""
+
+    def fmt(reply: str) -> list[str]:
+        if reply == MENU:
+            reply = MENU if channel in MENU_CHANNELS else WELCOME
+            if reply == MENU:
+                return [MENU]
+        return [to_telegram_html(reply) if style == "html" else to_whatsapp(reply)]
+
+    menu_key = _MENU_LABELS.get(text.strip().casefold())
+    if menu_key and channel in MENU_CHANNELS:
+        return fmt(menu_choice(channel, user_id, menu_key))
+    if not text.strip().startswith("/") and _take_pending_alert(channel, user_id):
+        return fmt(_alert_command(channel, user_id, [text]))
     reply = _command(channel, user_id, text)
     if reply is not None:
-        return [to_telegram_html(reply) if style == "html" else to_whatsapp(reply)]
+        return fmt(reply)
     if _GREETING_RE.fullmatch(text.strip().replace("\u2019", "'")):
-        return [to_telegram_html(WELCOME) if style == "html" else to_whatsapp(WELCOME)]
+        return fmt(MENU)
     if len(text.strip()) < 3:
         return [TOO_SHORT]
     if not counted and not _within_quota(channel, user_id):
