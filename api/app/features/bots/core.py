@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 import redis
 
 from api.app.core import redis as shared_redis
-from api.app.features.query.querylog import log_query
+from api.app.features.query.querylog import log_event, log_query, user_hash
 from api.app.features.query.schemas import HistoryMessage, QueryRequest
 
 logger = logging.getLogger("togolm.bots")
@@ -389,6 +389,7 @@ def _ask(
     question: str,
     translated: bool = False,
     language: str | None = None,
+    input_mode: str = "text",
 ) -> Answer:
     from api.app.features.query.router import _display_sources, _procedure_for, _run_text_query
 
@@ -412,6 +413,9 @@ def _ask(
         len(result.chunks),
         int((time.monotonic() - t0) * 1000),
         f"bot:{channel}",
+        channel=channel,
+        input_mode=input_mode,
+        user=user_hash(channel, user_id),
     )
     _remember(channel, user_id, question, result.answer)
     sources = _display_sources(
@@ -434,6 +438,7 @@ def handle_text(
     counted: bool = False,
     language: str | None = None,
     answers: list[Answer] | None = None,
+    input_mode: str = "text",
 ) -> list[str]:
     """Replies (already formatted for the channel) to a text message.
     `counted`: the caller already took this question from the daily quota.
@@ -448,12 +453,26 @@ def handle_text(
     if not counted and not _within_quota(channel, user_id):
         return [QUOTA_REACHED.format(n=DAILY_LIMIT)]
     try:
-        answer = _ask(channel, user_id, text.strip()[:4000], translated, language)
+        answer = _ask(channel, user_id, text.strip()[:4000], translated, language, input_mode)
         if answers is not None:
             answers.append(answer)
         return render(answer, style)
-    except Exception:
+    except Exception as exc:
         logger.exception("Bot answer failed (%s)", channel)
+        log_query(
+            text.strip()[:4000],
+            language or get_language(channel, user_id),
+            None,
+            False,
+            0,
+            0,
+            f"bot:{channel}",
+            channel=channel,
+            input_mode=input_mode,
+            user=user_hash(channel, user_id),
+            status="error",
+            error=type(exc).__name__,
+        )
         return [FAILURE]
 
 
@@ -477,8 +496,9 @@ def handle_voice(
     language = get_language(channel, user_id)
     try:
         heard = transcribe_audio(mime_type, data_b64, language)
-    except Exception:
+    except Exception as exc:
         logger.exception("Bot voice transcription failed (%s)", channel)
+        log_event(channel, "error", f"transcription: {type(exc).__name__}")
         return [VOICE_FAILED]
     text = (heard.get("text") or "").strip()
     if len(text) < 3:
@@ -504,6 +524,7 @@ def handle_voice(
             counted=True,
             language=language,
             answers=answers,
+            input_mode="voice",
         ),
     ]
 

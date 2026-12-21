@@ -102,6 +102,12 @@ app.conf.update(
             "schedule": crontab(hour=8, minute=0),
             "options": {"expires": 6 * HOUR},
         },
+        # Channel health (site, API, Telegram, WhatsApp), alert e-mail on change.
+        "check-channels": {
+            "task": "corpus.tasks.check_channels",
+            "schedule": crontab(minute="*/10"),
+            "options": {"expires": 9 * MINUTE},
+        },
         # Retrieval quality check against the real corpus, Mondays 04:00.
         "weekly-retrieval-eval": {
             "task": "corpus.tasks.run_retrieval_eval",
