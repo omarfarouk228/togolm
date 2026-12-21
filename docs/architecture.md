@@ -1,373 +1,280 @@
-# Architecture Technique — TogoLM
+# Architecture technique : TogoLM
 
 > Première infrastructure IA open source centrée sur le Togo
-> Version : 1.0 — Juin 2026
+> Version 2.0, décembre 2026 (remplace la version de juin 2026)
 
 ---
 
 ## Vue d'ensemble
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                      SOURCES DE DONNÉES                          │
-│  Gouvernement · Presse · Journal Officiel · OTR · INSEED        │
-└──────────────────────────┬──────────────────────────────────────┘
-                           │ Scrapy (35 spiders)
-                           ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    PIPELINE DE COLLECTE                          │
-│  corpus/scrapers/   →   corpus/processors/   →  corpus/tasks/  │
-│  Scrapy spiders         Cleaner · Chunker        Celery Beat    │
-│                         Embedder · Ingestor                     │
-└──────────────────────────┬──────────────────────────────────────┘
-                           │ psycopg2 + pgvector
-                           ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                   POSTGRESQL + PGVECTOR                          │
-│  Table: documents    (62 000+ docs, 55+ sources distinctes)       │
-│  Table: chunks       (101 000+ chunks, 384-dim embeddings)      │
-│  Table: api_keys     (SHA-256, plans: free / dev / institution) │
-│  Table: user_queries (query logs, latency, off-topic tracking)  │
-│  Migrations: Alembic (alembic upgrade head)                     │
-└──────────┬──────────────────────────────┬───────────────────────┘
-           │                              │
-           ▼                              ▼
-┌──────────────────────┐      ┌───────────────────────────────────┐
-│     FINE-TUNING      │      │           RAG ENGINE               │
-│  finetuning/         │      │  rag/ (LangChain + LangGraph)     │
-│  QLoRA · Mistral 7B  │      │  guard → router → enrich          │
-│  Hugging Face Hub    │      │  → retrieve → answer              │
-└──────────────────────┘      └──────────────────┬────────────────┘
-                                                 │
-                                                 ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                      API FASTAPI (v1)                            │
-│  POST /v1/query             RAG question-answering              │
-│  POST /v1/query/stream      SSE streaming                       │
-│  GET  /v1/corpus/stats      Corpus statistics                   │
-│  GET  /v1/documents/search  Semantic document search            │
-│  Auth: X-API-Key header     Rate limit: Redis INCR/EXPIRE       │
-└──────────┬──────────────────────────────┬───────────────────────┘
-           │                              │
-           ▼                              ▼
-┌─────────────────────┐      ┌────────────────────────────────────┐
-│ SDK (public)        │      │    CONSOMMATEURS EXTERNES          │
-│ sdk/js · sdk/python │      │    Apps · Institutions · Devs      │
-└─────────────────────┘      └────────────────────────────────────┘
+   Sites publics togolais (gouvernement, Journal officiel, presse, éducation, santé...)
+                                   │  Scrapy, 42 spiders
+                                   ▼
+   ┌───────────────────────────────────────────────────────────────────────┐
+   │ Collecte et indexation (corpus/, rag/indexation/)                     │
+   │ nettoyage · déduplication (content_hash) · filtre anti-spam · chunks  │
+   │ embeddings 384 dims (Gemini, repli local), écrits par une seule tâche │
+   └───────────────────────────────┬───────────────────────────────────────┘
+                                   ▼
+   ┌───────────────────────────────────────────────────────────────────────┐
+   │ PostgreSQL 16 + pgvector       │ Redis 7                              │
+   │ documents, chunks (HNSW),      │ quotas, cache, cooldown du modèle,   │
+   │ clés, requêtes, alertes,       │ broker Celery                        │
+   │ paiements, avis, relectures    │                                      │
+   └───────────────────────────────┬───────────────────────────────────────┘
+                                   ▼
+   ┌───────────────────────────────────────────────────────────────────────┐
+   │ Moteur RAG (rag/) : LangGraph                                         │
+   │ guard → router → enrich → retrieve (vecteur + plein texte, RRF)       │
+   │       → answer (Gemini, repli Gemini, repli Claude optionnel)         │
+   └───────────────────────────────┬───────────────────────────────────────┘
+                                   ▼
+   ┌───────────────────────────────────────────────────────────────────────┐
+   │ API FastAPI v1 (api/) : https://api.togolm.com                         │
+   │ question JSON/SSE · voix (STT, TTS) · démarches · alertes · clés      │
+   │ paiements PayGate · webhooks Telegram/WhatsApp · admin (JWT)          │
+   └──────┬──────────────┬──────────────┬──────────────┬───────────────────┘
+          ▼              ▼              ▼              ▼
+     togolm.com    admin.togolm.com   Bots          SDK npm / PyPI
+     (Next.js 16)  (Next.js 15)       Telegram,     @togolm/sdk, togolm
+                                      WhatsApp
 ```
+
+Trois dépôts privés :
+
+| Dépôt | Rôle |
+|-------|------|
+| `togolm` | API, moteur RAG, collecte, tâches planifiées, SDK, fine-tuning |
+| `togolm-showcase` | Site public togolm.com : chat, démarches, corpus, alertes, console développeur |
+| `togolm-admin` | Tableau de bord privé admin.togolm.com |
 
 ---
 
-## Composants détaillés
+## 1. Collecte (`corpus/`)
 
-### 1. Pipeline de collecte (`corpus/`)
+### 1.1 Spiders
 
-#### 1.1 Scrapers (`corpus/scrapers/`)
+42 spiders Scrapy dans `corpus/scrapers/spiders/`, plus `base_spider.py` (classe commune) et `wp_platform.py` (aide pour les sites WordPress). Certains couvrent une famille de sites : `gouv_ministry` (les ministères en `*.gouv.tg`), `gouv_platform`, `international`, `beta_sources`. Le corpus couvre 60 sources (instantané du 2026-12-21 : 114 526 documents, 762 218 extraits indexés ; chiffres en direct : `GET /v1/stats`).
 
-35 fichiers spider (hors `base_spider.py`) couvrant 55+ sources distinctes. Certains spiders agrègent plusieurs domaines (`gouv_ministry` → 13 sources, `beta_sources` → 5, `international` → 8).
+Familles de sources :
 
-| Spider | Source | Catégorie | Statut |
-|--------|--------|-----------|--------|
-| `service_public` | service-public.gouv.tg | administrative | ✅ Actif |
-| `presidence` | presidence.gouv.tg | politics | ✅ Actif |
-| `primature` | primature.gouv.tg | politics | ✅ Actif |
-| `inseed` | inseed.tg | economy | ✅ Actif |
-| `gouv_ministry` | *.gouv.tg (ministères) | government | ✅ Actif |
-| `journal_officiel` | jo.gouv.tg | legal | ✅ Actif |
-| `otr` | otr.tg | legal/tax | ✅ Actif |
-| `ohada` | ohada.com | legal | ✅ Actif |
-| `droit_afrique` | droit-afrique.com | legal | ✅ Actif |
-| `legal_pdf` | PDFs légaux | legal | ✅ Actif |
-| `uemoa` | uemoa.int | legal/economy | ✅ Actif |
-| `bceao` | bceao.int | economy/finance | ✅ Actif |
-| `togofirst` | togofirst.com | press | ✅ Actif |
-| `icilome` | icilome.com | press | ✅ Actif |
-| `republicoftogo` | republicoftogo.com | press | ✅ Actif |
-| `letogolais` | letogolais.com | press | ✅ Actif |
-| `savoirnews` | savoirnews.net | press | ✅ Actif |
-| `lomeinfos` | lomeinfos.com | press | ✅ Actif |
-| `togoactualite` | togoactualite.com | press | ✅ Actif |
-| `togo24` | togo24.net | press | ✅ Actif |
-| `moov_africa` | moov-africa.tg | economy/telecoms | ✅ Actif |
-| `anpe` | anpe.tg | employment | ✅ Actif |
-| `univ_lome` | univ-lome.tg | education | ✅ Actif |
-| `edusup` | edusup.gouv.tg | education | ✅ Actif |
-| `campus_togo` | campus-togo.tg | education | ✅ Actif |
-| `yas` | yas.tg | social | ✅ Actif |
-| `wikipedia` | fr.wikipedia.org | encyclopedic | ✅ Actif |
-| `international` | sources internationales | international | ✅ Actif |
-| `beta_sources` | sources diverses | various | ✅ Actif |
-| `mef` | mef.gouv.tg | economy | ❌ DNS failure |
-| `assemblee_nationale` | assemblee-nationale.tg | politics | ❌ Cloudflare |
-| `atp` | agencetogopresse.com | press | ❌ DNS failure |
-| `haac` | haac.tg | government | ❌ DNS failure |
-| `togoinfos` | togoinfos.com | press | ❌ DNS failure |
-| `togopress` | togopress.net | press | ❌ DNS failure |
+| Famille | Exemples |
+|---------|----------|
+| Juridique | jo.gouv.tg (Journal officiel, un document par acte), legitogo.gouv.tg, ohada.org, PDF légaux |
+| Administration | service-public.gouv.tg, investirautogo.tg (eRegulations), ministères, DNCCP (marchés publics) |
+| Économie, finances | finances.gouv.tg, otr.tg, inseed.tg, cnss.tg, togo-port.net |
+| Presse | icilome.com, atop.tg, togoactualite.com, togofirst.com, republiquetogolaise.tg, lomeinfos.com |
+| Éducation, santé | univ-lome.tg, edusup, campus-togo, sante-assurances.gouv.tg |
+| Langues | Wikipédia en éwé (ee) et en kabiyè (kbp), en plus du français |
 
-Configuration Scrapy (`corpus/scrapers/settings.py`) :
-- `ROBOTSTXT_OBEY = True`
-- `DOWNLOAD_DELAY = 1.5`
-- `CONCURRENT_REQUESTS = 4`
-- `RETRY_TIMES = 3`
+Réglages Scrapy (`corpus/scrapers/settings.py`) : respect de `robots.txt`, délai entre requêtes, nouvelles tentatives. `SCRAPY_DOWNLOAD_DELAY` et `SCRAPY_CONCURRENT_REQUESTS` les ajustent.
 
-#### 1.2 Indexation (`rag/indexation/`)
+### 1.2 Tâches planifiées (`corpus/celery_app.py`, `corpus/tasks.py`)
 
-**`cleaner.py`** — Nettoyage du texte
-- Suppression du HTML/JS/CSS résiduel
-- Normalisation des espaces et caractères
-- Filtre `is_useful()` : minimum 50 mots
+Celery worker + Celery beat, broker Redis. Heures de Lomé (UTC).
 
-**`chunker.py`** — Découpage en chunks
-- `chunk_by_words()` : taille calculée via `max_chunk_words()` pour tenir dans la fenêtre du modèle d'embedding (< 100 mots, ~12% de chevauchement)
-- Retourne des objets `Chunk(document_id, chunk_index, text, word_count)`
+| Tâche | Quand | Rôle |
+|-------|-------|------|
+| `run_all_spiders` | dimanche 02:00 | Sources institutionnelles, juridiques et de référence |
+| `run_news_spiders` | chaque jour 06:00 | Presse |
+| `embed_pending_chunks` | toutes les 15 min | Seule tâche qui écrit des vecteurs : nouveaux extraits, échecs, anciens modèles |
+| `send_alert_digests` | chaque jour 08:00 | Alertes par e-mail, WhatsApp et Telegram, seulement s'il y a du nouveau |
+| `split_journal_officiel` | chaque jour 10:00 | Un document par acte pour les numéros du Journal officiel |
+| `run_retrieval_eval` | lundi 04:00 | Évaluation de la recherche sur le vrai corpus (`evals/`) |
 
-**`embedder.py`** — Génération d'embeddings
-- Priorité 1 : Gemini `gemini-embedding-001` (384 dims, API key requis)
-- Fallback : `paraphrase-multilingual-MiniLM-L12-v2` (384 dims, local, ~120 MB)
-- Détection automatique via `GEMINI_API_KEY` dans `.env`
-
-**`ingestor.py`** — Ingestion PostgreSQL
-- Lit les fichiers JSONL depuis `corpus/datasets/`
-- Upsert idempotent sur `url` (`ON CONFLICT (url) DO UPDATE`)
-- Supprime et recrée les chunks à chaque upsert
-- Traitement par batch de 20 pour les embeddings Gemini
-
-#### 1.3 Automatisation (`corpus/celery_app.py` + `corpus/tasks.py`)
-
-- **Weekly full scrape** : tous les spiders, dimanche 2h (heure de Lomé)
-- **Daily news scrape** : spiders presse uniquement, 6h quotidien
-- Broker : Redis (`redis://localhost:6379/0`)
-- Backend résultats : Redis (`redis://localhost:6379/1`)
-
-```bash
-# Lancer le worker + beat (dev)
-celery -A corpus.celery_app worker --beat --loglevel=info
-```
+Les crawls n'écrivent jamais de vecteurs : ils ingèrent le texte, et `embed_pending_chunks` vide la file par lots bornés. `EMBED_DAILY_BUDGET` plafonne le nombre de textes vectorisés par jour (`0` = illimité, avec une clé Gemini payante).
 
 ---
 
-### 2. Base de données
+## 2. Indexation (`rag/indexation/`)
 
-#### Schéma
+| Module | Rôle |
+|--------|------|
+| `cleaner.py` | Retire le HTML/JS/CSS résiduel, normalise le texte, écarte les pages trop courtes |
+| `chunker.py` | Découpe en extraits dimensionnés pour le modèle d'embedding, avec chevauchement |
+| `embedder.py` | `gemini-embedding-001` tronqué à 384 dimensions ; repli local `paraphrase-multilingual-MiniLM-L12-v2` (384 dimensions) |
+| `embed_budget.py` | Compteur journalier des vectorisations (Redis) |
+| `ingestor.py` | Upsert idempotent sur l'URL, `content_hash` pour ignorer les doublons, filtres anti-spam (`INGEST_MAX_*`) |
 
-Le schéma est géré par Alembic (`alembic upgrade head`). Voir `alembic/versions/` pour les migrations.
-
-Tables principales :
-
-| Table | Description |
-|-------|-------------|
-| `documents` | Textes bruts + nettoyés, embedding 384-dim, FTS tsvector généré |
-| `chunks` | Chunks 400 mots, embedding 384-dim, lié à `documents` |
-| `api_keys` | SHA-256 hash, prefix d'affichage, plan (free/dev/institution) |
-| `user_queries` | Logs des requêtes : question, latence, off-topic, chunks trouvés |
-
-#### Index vectoriel
-
-```sql
--- HNSW pour cosine similarity (migration 015), ~825k chunks en production
-CREATE INDEX chunks_embedding_hnsw_idx ON chunks
-    USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
-```
-
-#### Configuration Docker
-
-```yaml
-# docker-compose.yml (port 5433 pour éviter conflit avec PG local)
-services:
-  db:
-    image: pgvector/pgvector:pg16
-    ports: ["5433:5432"]
-  redis:
-    image: redis:7-alpine
-    ports: ["6379:6379"]
-```
+Chaque vecteur garde son modèle dans `chunks.embedding_model` : la recherche ne compare que des vecteurs du même modèle.
 
 ---
 
-### 3. API FastAPI (`api/`)
+## 3. Base de données
 
-#### Structure
+PostgreSQL 16 avec pgvector (`pgvector/pgvector:pg16`), schéma géré par Alembic (15 migrations, appliquées au démarrage du conteneur API).
 
-```
-api/
-├── app/
-│   ├── main.py               # App entry point, middlewares, routers
-│   ├── core/
-│   │   ├── auth.py           # X-API-Key → APIKeyRecord (DB lookup + SHA-256)
-│   │   ├── rate_limit.py     # Redis INCR/EXPIRE, fail-open
-│   │   └── models.py         # SQLAlchemy models (Alembic target_metadata)
-│   └── features/
-│       ├── admin/
-│       │   ├── router.py     # 12 endpoints admin (corpus, keys, queries, health, login)
-│       │   ├── service.py    # logique métier admin (JWT, stats, CRUD clés)
-│       │   └── schemas.py    # Pydantic models admin
-│       ├── auth/router.py    # POST /v1/auth/register, GET /v1/auth/me
-│       ├── corpus/router.py  # GET /v1/categories, GET /v1/stats
-│       ├── documents/router.py # GET /v1/documents, GET /v1/search
-│       └── query/
-│           ├── router.py     # POST /v1/query, POST /v1/query/stream, POST /v1/embed
-│           └── querylog.py   # log_query() → table user_queries
-└── tests/
-    ├── conftest.py
-    ├── test_rag.py
-    ├── test_query.py
-    ├── test_query_enrichment.py
-    ├── test_query_graph.py
-    ├── test_auth.py
-    ├── test_rate_limit.py
-    ├── test_corpus.py
-    └── test_indexation.py
+| Table | Contenu |
+|-------|---------|
+| `documents` | Texte, source, catégorie, langue, date, `content_hash`, index plein texte français (`fts_vector`) |
+| `chunks` | Extraits, vecteur 384 dimensions, `embedding_model`; index HNSW cosinus (`m = 16`, `ef_construction = 64`) |
+| `api_keys` | Clés hachées SHA-256 (préfixe `tlm_`), plan, propriétaire |
+| `user_queries` | Journal des questions : latence, hors sujet, extraits trouvés, clé |
+| `response_feedback` | Avis sur les réponses |
+| `language_reviews`, `language_review_items` | Relectures des réponses en éwé et kabiyè |
+| `alert_subscriptions` | Alertes par sujet (e-mail en double opt-in, WhatsApp, Telegram) |
+| `billing_plans`, `payments` | Offres payantes et paiements PayGate |
 
-rag/
-├── generation/
-│   ├── chains.py             # build_answer(), stream_answer(), route_query()
-│   ├── prompts.py            # Versioned system prompts (RAG, off-topic, router)
-│   └── llm.py                # ChatGoogleGenerativeAI factory, gemini_available()
-├── retrieval/
-│   ├── search.py             # retrieve() — vector + fulltext search
-│   └── enrichment.py         # enrich_query() — category detection
-└── orchestration/
-    ├── graph.py              # LangGraph query graph (run_query_graph)
-    └── classification.py     # is_trivially_off_topic() micro-guard
-
-db/
-└── __init__.py               # get_conn() — connexion PostgreSQL partagée
-```
-
-#### Authentification
-
-1. Header `X-API-Key` → SHA-256 hash → lookup dans `api_keys`
-2. Fallback : env var `API_KEYS` (pour dev sans DB)
-3. Anonyme (pas de clé) : autorisé, plan `anon` (100 req/jour)
-4. Clé invalide : `401 Unauthorized`
-
-#### Rate limiting
-
-| Plan | Limite | Fenêtre |
-|------|--------|---------|
-| anon | 100 req | 24h (par IP) |
-| free | 100 req | 24h (par clé) |
-| dev | 1 000 req | 24h (par clé) |
-| institution | 100 000 req | 24h (par clé) |
-
-Implémentation Redis (atomic, fail-open si Redis indisponible) :
-```python
-pipe.incr(key)
-pipe.expire(key, window_seconds)
-```
-
-#### RAG Pipeline
-
-```
-Question → Micro-guard (trivially off-topic ?)
-         → LLM router (on_topic / off_topic)
-         → Query enrichment (category detection, rewrite with history)
-         → Embedding (384 dims) → pgvector cosine search (top-5 chunks)
-         → Gemini 2.5 Flash (LangChain) ou fallback extractif local
-         → Réponse streamée (SSE) + sources
-```
+Redis 7 (256 Mo, `volatile-lru`) porte les quotas, les compteurs de statistiques (35 jours), le cache des embeddings de questions, le cooldown du modèle principal et la file Celery.
 
 ---
 
-### 4. Fine-tuning (`finetuning/`)
+## 4. Moteur RAG (`rag/`)
 
-**Modèle base** : Mistral 7B Instruct v0.3
-**Méthode** : QLoRA (4-bit quantization, LoRA rank=16, alpha=32)
-**Dataset** : 5 000-10 000 paires (instruction, réponse) format Alpaca
-**Infrastructure** : RunPod / Modal (GPU A100 ou H100)
+### 4.1 Graphe de requête (`rag/orchestration/graph.py`)
 
-```bash
-# Génération du dataset
-python finetuning/dataset/generator.py --source corpus/datasets/ --output finetuning/datasets/
-
-# Fine-tuning
-python finetuning/scripts/train.py --config finetuning/configs/qlora_mistral7b.yaml
-
-# Publication HuggingFace
-python finetuning/scripts/publish.py --model outputs/togolm-7b-v1 --repo togolm/togolm-7b-v1
 ```
+START → guard ──hors sujet évident──→ off_topic → END
+          │
+          ▼
+        router ──hors sujet──→ off_topic → END
+          │
+          ▼
+        enrich → retrieve → answer → END
+```
+
+| Nœud | Rôle |
+|------|------|
+| `guard` | Micro-filtre local des questions trivialement hors sujet, sans appel au modèle |
+| `router` | Classement par le modèle : sujet togolais ou non |
+| `enrich` | Réécriture avec l'historique, détection de catégorie, de fonctions officielles et d'énumérations |
+| `retrieve` | Recherche hybride (ci-dessous) |
+| `answer` | Génération avec sources, et fiche démarche quand la question en relève |
+
+### 4.2 Recherche (`rag/retrieval/search.py`)
+
+1. Vectorisation de la question (Gemini `RETRIEVAL_QUERY`, ou modèle local), avec cache Redis.
+2. Deux classements : similarité cosinus dans pgvector (HNSW, `RAG_HNSW_EF_SEARCH`, 100 par défaut) et plein texte français sur `documents.fts_vector`.
+3. Fusion par Reciprocal Rank Fusion, extraits voisins ajoutés pour le contexte (`RAG_CONTEXT_NEIGHBORS`).
+
+### 4.3 Génération (`rag/generation/`)
+
+| Module | Rôle |
+|--------|------|
+| `llm.py` | Modèle principal `gemini-3.8-flash`, repli `gemini-3.5-flash` (`GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL`). Bascule rapide : délais courts sur le principal, cooldown partagé dans Redis après une erreur. Modèles retirés remappés automatiquement |
+| `claude.py` | Dernier repli, actif seulement si `ANTHROPIC_API_KEY` est défini |
+| `chains.py`, `prompts.py` | Chaînes LangChain, prompts versionnés (réponse, hors sujet, routeur) |
+| `speech.py` | Réponses lues à voix haute (ci-dessous) |
+
+Si aucun modèle ne répond, l'API renvoie les extraits les plus pertinents plutôt qu'une erreur.
+
+### 4.4 Voix
+
+| Sens | Français, anglais | Éwé, kabiyè |
+|------|-------------------|-------------|
+| Question parlée (`/v1/transcribe`) | Gemini | Gemini |
+| Réponse lue (`/v1/speech`) | Gemini TTS (`GEMINI_TTS_VOICE`, `Kore` par défaut) | Meta MMS (`facebook/mms-tts-ewe`, `-kbp`) sur le CPU du serveur, ou Yodi (yodi.tg) si `YODI_API_KEY` est défini |
+
+La réponse lue part en deux morceaux (`part` 0 puis 1) pour que la lecture commence vite. Meta MMS est sous licence CC-BY-NC 4.0, utilisé sur décision du propriétaire (`MMS_TTS_ENABLED=0` le coupe) ; ses voix sautent les chiffres. `SPEECH_DAILY_LIMIT` plafonne les synthèses par jour.
 
 ---
 
-### 5. SDK (`sdk/`)
+## 5. API FastAPI (`api/`)
 
-Clients officiels minimalistes pour l'API publique — aucune dépendance aux apps privées.
+Liste complète des routes : [README](../README.md#api-endpoints). Détail des principales : [api-reference.md](api-reference.md). Routes admin : [admin-api.md](admin-api.md).
 
 ```
-sdk/
-├── js/          # @togolm/sdk (npm) — fetch-based, streaming SSE via ReadableStream
-└── python/      # togolm (PyPI) — httpx-based, streaming SSE via iter_lines
+api/app/
+├── main.py            # application, middlewares (taille de requête, CORS), routeurs
+├── core/              # auth.py (X-API-Key), rate_limit.py, models.py, redis.py
+└── features/
+    ├── query/         # /query, /query/stream, /embed, /transcribe, /speech
+    ├── documents/     # liste, détail, recherche, flux récent, aperçu de lien
+    ├── corpus/        # /stats, /categories
+    ├── procedures/    # fiches démarches
+    ├── alerts/        # alertes par sujet
+    ├── auth/          # inscription, clé courante, usage, rotation, clés du site
+    ├── billing/       # offres, paiement PayGate, rappel PayGate
+    ├── bots/          # webhooks Telegram et WhatsApp (core.py commun)
+    ├── feedback/      # avis sur les réponses
+    ├── contribute/    # relectures éwé et kabiyè
+    └── admin/         # tableau de bord (JWT)
 ```
 
-```ts
-import { TogoLM } from "@togolm/sdk";
+### 5.1 Authentification
 
-const client = new TogoLM({ apiKey });
-const { answer } = await client.query({ question: "Comment créer une entreprise au Togo ?" });
-```
+| Accès | Mécanisme |
+|-------|-----------|
+| Public | En-tête `X-API-Key` facultatif ; clé hachée SHA-256 et cherchée dans `api_keys` |
+| Site togolm.com | `X-Internal-Token` (`INTERNAL_API_TOKEN`) pour créer la clé d'un compte vérifié |
+| Admin | `POST /v1/admin/login` avec la clé admin (`API_SECRET_KEY`), échangée contre un JWT de 8 h signé par `ADMIN_JWT_SECRET` ; 10 échecs par IP en 15 min bloquent l'IP |
+| Telegram | En-tête secret `TELEGRAM_WEBHOOK_SECRET` |
+| WhatsApp | Signature Meta vérifiée avec `WHATSAPP_APP_SECRET` |
+| PayGate | Statut toujours revérifié auprès de PayGate, jamais pris du rappel seul |
 
-Voir [`sdk/js/README.md`](../sdk/js/README.md) et [`sdk/python/README.md`](../sdk/python/README.md) pour l'usage complet (streaming inclus).
+En développement (`API_ENV=development`) avec `API_KEYS` vide, n'importe quelle clé est acceptée ; jamais en production.
+
+### 5.2 Quotas (par 24 h)
+
+| Plan | Requêtes | Prix |
+|------|----------|------|
+| Anonyme | 20 par appareil (`X-Client-Id`), 150 au plus par IP ; 20 par IP sans identifiant d'appareil | Gratuit |
+| Clé gratuite | 200 | Gratuit |
+| Développeur | 1 000 | 5 000 FCFA / mois |
+| Institution | 100 000 | 50 000 FCFA / mois |
+
+Compteurs Redis `INCR` + `EXPIRE`, atomiques entre workers. En cas de panne Redis, les requêtes passent (fail-open). L'identifiant d'appareil existe parce que beaucoup d'utilisateurs mobiles togolais partagent une même IP publique.
+
+### 5.3 Bots et alertes
+
+Les bots Telegram (@TogoLMBot) et WhatsApp (+228 71 22 26 17) passent par le même moteur que l'API. Ils acceptent le texte et les messages vocaux, limitent chaque utilisateur à `BOT_DAILY_LIMIT` questions par jour (30 par défaut) et gèrent `/alerte <sujet>`. Sur WhatsApp, les alertes partent avec le modèle de message approuvé `togolm_alerte`.
+
+### 5.4 Paiements
+
+PayGate Global (`PAYGATE_API_KEY`), réseaux Flooz et T-Money. Une seule transaction en attente par clé. Les prix et quotas des offres se règlent dans l'admin (`billing_plans`) ; une offre n'est en vente que si elle est active et a un prix.
 
 ---
 
-### 6. Gestion des clés API
+## 6. Clients
 
-```bash
-# Créer une nouvelle clé
-python scripts/admin/create_api_key.py create --owner "Nom" --email "email@example.com" --plan dev
+| Client | Pile | Notes |
+|--------|------|-------|
+| togolm.com | Next.js 16, React 19, Tailwind CSS 4, Auth.js 5 (Google, lien magique), Drizzle sur une base Postgres séparée | Chat avec historique synchronisé, démarches, corpus, alertes, console développeur, PWA |
+| admin.togolm.com | Next.js 15, TanStack Query 5, Tailwind CSS 3, Recharts | Vue d'ensemble, corpus, clés, requêtes, avis, langues, facturation, santé |
+| `@togolm/sdk` (npm) | JavaScript, `fetch`, types TypeScript | Version 0.2.0 |
+| `togolm` (PyPI) | Python 3.9+, httpx | Version 0.2.0, délai par défaut 120 s |
 
-# Lister les clés actives
-python scripts/admin/create_api_key.py list
-
-# Révoquer une clé
-python scripts/admin/create_api_key.py revoke <key_id>
-```
-
-Format des clés : `tlm_` + 64 caractères hexadécimaux
-Stockage : SHA-256 hash dans la table `api_keys` (clé en clair jamais stockée)
+Les deux SDK couvrent questions (JSON et SSE, image), recherche, documents, démarches, voix, alertes, usage, rotation de clé et paiements. Historique : [`sdk/CHANGELOG.md`](../sdk/CHANGELOG.md).
 
 ---
 
-### 7. Variables d'environnement
+## 7. Déploiement
 
-| Variable | Description | Exemple |
-|----------|-------------|---------|
-| `POSTGRES_HOST` | Hôte PostgreSQL | `localhost` |
-| `POSTGRES_PORT` | Port PostgreSQL | `5433` |
-| `POSTGRES_DB` | Nom de la base | `togolm` |
-| `POSTGRES_USER` | Utilisateur | `postgres` |
-| `POSTGRES_PASSWORD` | Mot de passe | — |
-| `GEMINI_API_KEY` | Clé API Gemini | `AQ...` |
-| `GEMINI_MODEL` | Modèle de chat Gemini (optionnel) | `gemini-2.5-flash` (défaut) |
-| `GEMINI_FALLBACK_MODEL` | Modèle de secours si `GEMINI_MODEL` échoue (quota, indisponibilité...) (optionnel) | `gemini-3-flash-preview` (défaut) |
-| `API_SECRET_KEY` | Secret interne | SHA-256 hex |
-| `API_KEYS` | Clés dev (virgule-séparées) | vide = dev mode |
-| `CELERY_BROKER_URL` | Redis broker | `redis://localhost:6379/0` |
-| `CELERY_RESULT_BACKEND` | Redis backend | `redis://localhost:6379/1` |
+Production sur un VPS géré par Coolify, partagé avec d'autres applications. `docker-compose.prod.yml` décrit les services :
 
----
+| Service | Image ou commande |
+|---------|-------------------|
+| `db` | `pgvector/pgvector:pg16` |
+| `redis` | `redis:7-alpine`, 256 Mo |
+| `api` | `Dockerfile` (Python 3.11) : `alembic upgrade head` puis `uvicorn api.app.main:app --workers 2` |
+| `celery-worker` | Même image, tâches de collecte, vectorisation, alertes, évaluation |
+| `celery-beat` | Même image, planification |
 
-### 8. Déploiement VPS
+Chaque push sur `main` redéploie l'application concernée (webhook Coolify). Flux de branches : branche de travail → `dev` → `main`, par pull request.
 
-```bash
-# API
-uvicorn api.app.main:app --host 0.0.0.0 --port 8000 --workers 4
+Santé : `GET /health`, `GET /ready`, `GET /health/retrieval`, `GET /health/generation`. Un workflow GitHub (`uptime.yml`) surveille l'API.
 
-# Celery worker + beat
-celery -A corpus.celery_app worker --beat --concurrency=2 --loglevel=info
+### Intégration continue (`.github/workflows/ci.yml`)
 
-# Nginx reverse proxy
-server {
-    server_name api.togolm.ai;
-    location / {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-}
-```
+| Job | Contenu |
+|-----|---------|
+| Test API | pytest sur une base PostgreSQL + pgvector de test |
+| Lint | ruff (vérification et format) |
+| Build Docker image | Construction de l'image de production |
 
 ---
 
-*Document maintenu par KOF CORPORATION — Lomé, Togo*
-*Dernière mise à jour : Juin 2026*
+## 8. Fine-tuning (`finetuning/`)
+
+Mistral 7B Instruct v0.3 adapté par QLoRA (4 bits, LoRA rang 16, alpha 32), sur des paires question/réponse générées depuis le corpus. Entraînement sur Google Colab (`finetuning/notebooks/train_colab.ipynb`). Publiés sur Hugging Face : le modèle `togolm/togolm-7b-instruct-v1` et le jeu de données `togolm/togolm-corpus-v1`. L'API en production n'utilise pas ce modèle : elle répond avec Gemini.
+
+---
+
+## 9. Variables d'environnement
+
+La liste commentée est dans [`.env.example`](../.env.example) et le tableau de référence dans le [README](../README.md#configuration). Secrets à ne jamais commiter : clés Gemini, Anthropic, PayGate, Telegram, WhatsApp, Yodi, `API_SECRET_KEY`, `ADMIN_JWT_SECRET`, `INTERNAL_API_TOKEN`, mots de passe SMTP et base.
+
+---
+
+*Document maintenu par KOF CORPORATION, Lomé, Togo. Dernière mise à jour : 21 décembre 2026.*

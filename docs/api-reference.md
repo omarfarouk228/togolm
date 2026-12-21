@@ -18,19 +18,28 @@ V1 uses simple API key authentication. Omit the header for public (rate-limited)
 
 ## Endpoints overview
 
+The complete list (public, account and billing, bots, admin) is kept in the [README](../README.md#api-endpoints); the live OpenAPI schema is at `GET /openapi.json` and the interactive docs at `GET /docs`. This page details the most used endpoints.
+
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/stats` | Corpus statistics |
 | `GET` | `/v1/categories` | Available categories |
+| `GET` | `/v1/documents/recent` | Recent documents feed |
 | `GET` | `/v1/documents` | Paginated document list |
 | `GET` | `/v1/documents/{id}` | Document detail + chunks |
 | `GET` | `/v1/search?q=` | Full-text search |
-| `POST` | `/v1/query` | RAG query (full response) |
+| `POST` | `/v1/query` | RAG query (full response), optional image |
 | `POST` | `/v1/query/stream` | RAG query (SSE stream) |
 | `POST` | `/v1/embed` | Generate embedding vector |
+| `POST` | `/v1/transcribe` | Transcribe a spoken question (French, English, Éwé, Kabiyè) |
+| `POST` | `/v1/speech` | Answer read aloud, MP3, in two parts (`part` 0 then 1; 204 when there is no part 1) |
+| `GET` | `/v1/procedures?q=`, `/v1/procedures/{id}` | Procedure cards: cost, delay, documents, steps |
+| `POST` | `/v1/alerts` | Subscribe to a topic alert by e-mail |
 | `POST` | `/v1/auth/register` | Request a free API key |
-| `GET` | `/v1/auth/me` | Current key info and usage |
-
+| `GET` | `/v1/auth/me`, `/v1/auth/usage` | Current key info, daily usage |
+| `POST` | `/v1/auth/keys/rotate` | Revoke this key and get its replacement |
+| `GET` | `/v1/billing/plans` | Paid plans and prices |
+| `POST` | `/v1/billing/checkout` | Start a Flooz or T-Money payment (PayGate) |
 
 ---
 
@@ -47,6 +56,8 @@ Query the Togolese corpus via RAG.
 }
 ```
 
+Optional fields: `language` (`fr`, `en`, `ee` for Éwé, `kbp` for Kabiyè; default `fr`), `max_tokens` (50 to 4096), `history` (up to 20 earlier `{role, content}` messages, for follow-up questions) and `image` (`{data, mime_type}`, base64, to ask about a photo or a scanned document).
+
 `category` is optional. It restricts retrieval to documents whose category **or** subcategory matches: news articles are stored as `press` with their topic (`health`, `economy`...) as subcategory, so `"category": "health"` also returns health news. Use a value listed by `GET /v1/categories`.
 
 **Response**
@@ -61,11 +72,12 @@ Query the Togolese corpus via RAG.
     }
   ],
   "model": "togolm-rag-v1",
-  "latency_ms": 340
+  "latency_ms": 340,
+  "procedure": null
 }
 ```
 
----
+`procedure` holds the matching procedure card (cost, delay, documents to bring, steps) when the question is about an administrative procedure, else `null`.
 
 ---
 
@@ -174,8 +186,13 @@ Public corpus statistics.
 
 ## Rate limits
 
-| Plan | Requests/day | Tokens/month |
-|------|-------------|--------------|
-| Free | 100 | 500 000 |
-| Dev | 1 000 | 5 000 000 |
-| Institution | Unlimited | Unlimited |
+Per 24-hour window. A refused request answers `429`.
+
+| Plan | Requests/day | Price |
+|------|-------------|-------|
+| Anonymous (no key) | 20 per device (`X-Client-Id`), at most 150 per IP | Free |
+| Free key | 200 | Free |
+| Developer | 1 000 | 5 000 FCFA/month |
+| Institution | 100 000 | 50 000 FCFA/month |
+
+Prices are live at `GET /v1/billing/plans`.
