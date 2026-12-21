@@ -50,7 +50,8 @@ uv run pytest api/tests/ -v
 2. Create a branch: `git checkout -b feat/source-name` or `fix/bug-description`
 3. Make your changes following the code standards below
 4. Run tests: `uv run pytest api/tests/`
-5. Open a **Pull Request** with a clear description of what and why
+5. Open a **Pull Request** against `dev` (never `main`) with a clear description of what and why. `dev` is merged into `main` by the maintainer; every push to `main` redeploys production
+6. CI must be green (tests, `ruff check`, `ruff format --check` with ruff 0.15.1, Docker build) before a merge
 
 ---
 
