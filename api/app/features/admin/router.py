@@ -33,12 +33,27 @@ System:
 Retrieval quality:
   GET  /v1/admin/eval/retrieval      — weekly eval history (latest first)
   POST /v1/admin/eval/retrieval/run  — queue a run now
+
+Usage per channel (site, API, Telegram, WhatsApp, demo):
+  GET  /v1/admin/usage               — summary: per channel, languages, days, hours
+  GET  /v1/admin/usage/log           — question log with filters
+  GET  /v1/admin/usage/export.csv    — the same log as CSV (100 000 rows at most)
+  GET  /v1/admin/usage/events        — refused sends, failures, down/up
+  GET  /v1/admin/usage/health        — last known state of each channel
+  POST /v1/admin/usage/health/check  — run the checks now (no e-mail)
+  GET  /v1/admin/usage/alerts        — alert e-mail address
+  PUT  /v1/admin/usage/alerts        — set it (empty: no e-mail)
+  POST /v1/admin/usage/alerts/test   — send a test e-mail
 """
 
-from fastapi import APIRouter, Header, Query, Request
+import datetime
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from api.app.core.rate_limit import _get_client_ip
-from api.app.features.admin import service
+from api.app.features.admin import service, usage
 from api.app.features.admin.schemas import (
     AdminLoginRequest,
     AdminLoginResponse,
@@ -363,3 +378,176 @@ def run_retrieval_eval_now(
 
     task = celery_app.send_task("corpus.tasks.run_retrieval_eval")
     return {"queued": True, "task_id": task.id}
+
+
+# ── Usage per channel ────────────────────────────────────────────────────────
+
+_CHANNEL = "^(web|api|telegram|whatsapp|demo)$"
+_DATE = r"^\d{4}-\d{2}-\d{2}$"
+
+
+def _filters(
+    channel: str | None = Query(None, pattern=_CHANNEL),
+    language: str | None = Query(None, max_length=10),
+    status: str | None = Query(None, pattern="^(ok|error)$"),
+    input_mode: str | None = Query(None, pattern="^(text|voice|image)$"),
+    date_from: str | None = Query(None, pattern=_DATE),
+    date_to: str | None = Query(None, pattern=_DATE),
+    q: str | None = Query(None, max_length=200),
+) -> dict:
+    return {
+        "channel": channel,
+        "language": language,
+        "status": status,
+        "input_mode": input_mode,
+        "date_from": date_from,
+        "date_to": date_to,
+        "q": q,
+    }
+
+
+@router.get("/admin/usage")
+def usage_summary(
+    days: int = Query(30, ge=1, le=365),
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+    try:
+        return usage.summary(conn, days)
+    finally:
+        conn.close()
+
+
+@router.get("/admin/usage/log")
+def usage_log(
+    filters: dict = Depends(_filters),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+    try:
+        return usage.log(conn, page, page_size, **filters)
+    finally:
+        conn.close()
+
+
+@router.get("/admin/usage/export.csv")
+def usage_export(
+    filters: dict = Depends(_filters),
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+
+    def rows():
+        try:
+            yield from usage.csv_rows(conn, **filters)
+        finally:
+            conn.close()
+
+    name = f"togolm-utilisation-{datetime.date.today().isoformat()}.csv"
+    return StreamingResponse(
+        rows(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@router.get("/admin/usage/events")
+def usage_events(
+    limit: int = Query(100, ge=1, le=500),
+    channel: str | None = Query(None, pattern=_CHANNEL),
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+    try:
+        return {"events": usage.events(conn, limit, channel)}
+    finally:
+        conn.close()
+
+
+@router.get("/admin/usage/health")
+def usage_health(
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+    try:
+        return {"channels": usage.health(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/admin/usage/health/check")
+def usage_health_check(
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    """Run the checks now. Stores the state, but sends no e-mail: the scheduled
+    check (every 10 minutes) does."""
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+    try:
+        return {"channels": usage.check_channels(conn, notify=False)}
+    finally:
+        conn.close()
+
+
+class AlertSettings(BaseModel):
+    email: str = Field("", max_length=254, pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+@router.get("/admin/usage/alerts")
+def usage_alerts(
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    from api.app.features.alerts.mail import email_configured
+
+    conn = get_conn()
+    try:
+        email = usage.get_setting(conn, usage.ALERT_EMAIL_KEY) or ""
+    finally:
+        conn.close()
+    return {"email": email, "smtp_configured": email_configured()}
+
+
+@router.put("/admin/usage/alerts")
+def set_usage_alerts(
+    body: AlertSettings,
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+    try:
+        usage.set_setting(conn, usage.ALERT_EMAIL_KEY, body.email.strip())
+    finally:
+        conn.close()
+    return {"email": body.email.strip()}
+
+
+@router.post("/admin/usage/alerts/test")
+def test_usage_alerts(
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+    try:
+        sent = usage.send_test_alert(conn)
+    finally:
+        conn.close()
+    if not sent:
+        raise HTTPException(status_code=400, detail="No alert e-mail set, or SMTP not configured")
+    return {"sent": True}

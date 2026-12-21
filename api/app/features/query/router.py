@@ -21,11 +21,12 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 from api.app.core.auth import APIKeyRecord, get_api_key
-from api.app.features.query.querylog import log_query
+from api.app.core.rate_limit import _get_client_ip
+from api.app.features.query.querylog import http_channel, log_query, user_hash
 from api.app.features.query.schemas import (
     EmbedRequest,
     EmbedResponse,
@@ -327,13 +328,30 @@ def _sources_of(chunks: list) -> list[dict]:
     return [{"title": c.title, "url": c.url, "score": round(c.score, 4)} for c in chunks]
 
 
-def _retrieval_error() -> Iterator[str]:
+def _retrieval_error(
+    request: QueryRequest, api_key: APIKeyRecord | str | None, t0: float, usage: dict
+) -> Iterator[str]:
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    log_query(
+        request.question,
+        request.language,
+        request.category,
+        False,
+        0,
+        latency_ms,
+        api_key,
+        **{**usage, "status": "error", "error": "retrieval"},
+    )
     yield f"data: {json.dumps({'type': 'error', 'message': 'Retrieval error'})}\n\n"
     yield "data: [DONE]\n\n"
 
 
 def _stream_off_topic(
-    request: QueryRequest, question: str, api_key: APIKeyRecord | str | None, t0: float
+    request: QueryRequest,
+    question: str,
+    api_key: APIKeyRecord | str | None,
+    t0: float,
+    usage: dict,
 ) -> Iterator[str]:
     yield _status("generating")
     for event_type, text in _stream_with_heartbeat(
@@ -341,7 +359,9 @@ def _stream_off_topic(
     ):
         yield _frame(event_type, text)
     latency_ms = int((time.monotonic() - t0) * 1000)
-    log_query(request.question, request.language, request.category, True, 0, latency_ms, api_key)
+    log_query(
+        request.question, request.language, request.category, True, 0, latency_ms, api_key, **usage
+    )
     yield f"data: {json.dumps({'type': 'sources', 'sources': [], 'latency_ms': latency_ms})}\n\n"
     yield "data: [DONE]\n\n"
 
@@ -405,14 +425,27 @@ def _run_text_query(request: QueryRequest):
     return result
 
 
+def _usage(request: QueryRequest, http: Request, api_key: APIKeyRecord | str | None) -> dict:
+    """Channel, input mode and hashed user of an HTTP question, for the usage stats."""
+    channel = http_channel(http.headers, api_key)
+    who = str(api_key.id) if isinstance(api_key, APIKeyRecord) else _get_client_ip(http)
+    return {
+        "channel": channel,
+        "input_mode": "image" if request.image else "text",
+        "user": user_hash(channel, who),
+    }
+
+
 @router.post("/query", response_model=QueryResponse)
 async def query_corpus(
     request: QueryRequest,
     background_tasks: BackgroundTasks,
+    http: Request,
     api_key: APIKeyRecord | str | None = Depends(get_api_key),
 ):
     """Query the Togolese corpus via RAG and return an answer with sources."""
     t0 = time.monotonic()
+    usage = _usage(request, http, api_key)
 
     try:
         if request.image:
@@ -422,6 +455,17 @@ async def query_corpus(
     except Exception:
         # Details stay in the logs: exception text can carry internal hosts.
         logger.exception("Query failed")
+        await asyncio.to_thread(
+            log_query,
+            request.question,
+            request.language,
+            request.category,
+            False,
+            0,
+            int((time.monotonic() - t0) * 1000),
+            api_key,
+            **{**usage, "status": "error", "error": "query failed"},
+        )
         raise HTTPException(status_code=500, detail="Retrieval error") from None
 
     latency_ms = int((time.monotonic() - t0) * 1000)
@@ -435,6 +479,7 @@ async def query_corpus(
         len(result.chunks),
         latency_ms,
         api_key,
+        **usage,
     )
     # Only show chunks that score above the display threshold as sources.
     # Chunks between retrieval min_score and this threshold still reach the model
@@ -453,7 +498,7 @@ async def query_corpus(
 
 
 def _stream_image_query(
-    request: QueryRequest, api_key: APIKeyRecord | str | None, t0: float
+    request: QueryRequest, api_key: APIKeyRecord | str | None, t0: float, usage: dict
 ) -> Iterator[str]:
     """Image branch of /query/stream: understand the image, search the corpus, then
     fall back to a vision-grounded answer when nothing relevant is found."""
@@ -470,7 +515,7 @@ def _stream_image_query(
     # See _run_image_query: guard on what the image shows, not on request.question.
     route = yield from _run_stage("routing", generation.route_query, search_question, history)
     if route == "off_topic":
-        yield from _stream_off_topic(request, request.question, api_key, t0)
+        yield from _stream_off_topic(request, request.question, api_key, t0, usage)
         return
 
     enriched = enrich_query(search_question, category=request.category)
@@ -485,7 +530,7 @@ def _stream_image_query(
         )
     except Exception:
         logger.exception("Retrieval failed (stream)")
-        yield from _retrieval_error()
+        yield from _retrieval_error(request, api_key, t0, usage)
         return
 
     sources = _sources_of(chunks)
@@ -535,6 +580,7 @@ def _stream_image_query(
         len(chunks),
         latency_ms,
         api_key,
+        **usage,
     )
     display_sources = _display_sources(sources)
     yield f"data: {json.dumps({'type': 'sources', 'sources': display_sources, 'latency_ms': latency_ms})}\n\n"
@@ -542,7 +588,7 @@ def _stream_image_query(
 
 
 def _stream_text_query(
-    request: QueryRequest, api_key: APIKeyRecord | str | None, t0: float
+    request: QueryRequest, api_key: APIKeyRecord | str | None, t0: float, usage: dict
 ) -> Iterator[str]:
     """Text branch of /query/stream."""
     history = request.history or []
@@ -573,7 +619,7 @@ def _stream_text_query(
     if off_topic:
         if search:
             _discard(search.future)
-        yield from _stream_off_topic(request, question, api_key, t0)
+        yield from _stream_off_topic(request, question, api_key, t0, usage)
         return
 
     if search is None:
@@ -589,7 +635,7 @@ def _stream_text_query(
         )
     except Exception:
         logger.exception("Retrieval failed (stream)")
-        yield from _retrieval_error()
+        yield from _retrieval_error(request, api_key, t0, usage)
         return
 
     sources = _sources_of(chunks)
@@ -633,6 +679,7 @@ def _stream_text_query(
         len(chunks),
         latency_ms,
         api_key,
+        **usage,
     )
     display_sources = _display_sources(sources)
     event = {"type": "sources", "sources": display_sources, "latency_ms": latency_ms}
@@ -646,6 +693,7 @@ def _stream_text_query(
 @router.post("/query/stream")
 def stream_query(
     request: QueryRequest,
+    http: Request,
     api_key: APIKeyRecord | str | None = Depends(get_api_key),
 ):
     """Stream a RAG answer via Server-Sent Events.
@@ -673,12 +721,14 @@ def stream_query(
     Clients must ignore event types and stages they do not know.
     """
 
+    usage = _usage(request, http, api_key)
+
     def generate():
         t0 = time.monotonic()
         if request.image:
-            yield from _stream_image_query(request, api_key, t0)
+            yield from _stream_image_query(request, api_key, t0, usage)
         else:
-            yield from _stream_text_query(request, api_key, t0)
+            yield from _stream_text_query(request, api_key, t0, usage)
 
     return StreamingResponse(
         generate(),

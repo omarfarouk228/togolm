@@ -452,6 +452,7 @@ class TestBeatSchedule:
             "daily-split-journal-officiel": 86400,
             "send-alert-digests": 86400,
             "weekly-retrieval-eval": 7 * 86400,
+            "check-channels": 10 * 60,
         }
         assert set(app.conf.beat_schedule) == set(periods)
         for name, entry in app.conf.beat_schedule.items():

@@ -19,6 +19,7 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 
 from api.app.features.bots import core
+from api.app.features.query.querylog import log_event
 
 logger = logging.getLogger("togolm.bots")
 router = APIRouter(tags=["Bots"], include_in_schema=False)
@@ -47,7 +48,9 @@ def send(chat_id: int, texts: list[str]) -> None:
         )
         if not result.get("ok"):
             # Malformed HTML from an unusual answer: send it as plain text.
-            _call("sendMessage", chat_id=chat_id, text=text)
+            retry = _call("sendMessage", chat_id=chat_id, text=text)
+            if not retry.get("ok"):
+                log_event("telegram", "send_refused", str(retry.get("description"))[:300])
 
 
 def send_voice(chat_id: int, audio: bytes) -> None:
@@ -59,6 +62,7 @@ def send_voice(chat_id: int, audio: bytes) -> None:
     )
     if response.status_code >= 400:
         logger.error("Telegram voice refused (%s): %s", response.status_code, response.text[:300])
+        log_event("telegram", "send_refused", f"voice {response.status_code}")
 
 
 def _download_voice(file_id: str) -> bytes | None:
@@ -105,8 +109,9 @@ def process_update(update: dict) -> None:
             _call("sendChatAction", chat_id=chat_id, action="record_voice")
             if spoken := core.spoken_answer(answer):
                 send_voice(chat_id, spoken)
-    except Exception:
+    except Exception as exc:
         logger.exception("Telegram update failed")
+        log_event("telegram", "error", type(exc).__name__)
 
 
 @router.post("/bots/telegram/webhook")
