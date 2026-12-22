@@ -6,6 +6,7 @@ import hmac
 import json
 from unittest.mock import patch
 
+import httpcore
 import pytest
 from fastapi.testclient import TestClient
 
@@ -351,6 +352,20 @@ def test_whatsapp_list_choice_sets_the_language(fake_redis):
     replies = core.menu_reply("whatsapp", "228900", "menu:ee", "whatsapp")
     assert "éwé" in replies[0]
     assert core.get_language("whatsapp", "228900") == "ee"
+
+
+def test_telegram_call_survives_a_reset_connection(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    body = b'{"ok": true}'
+    stream = httpcore.MockStream(
+        [b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body), body]
+    )
+    with patch(
+        "httpcore._backends.sync.SyncBackend.connect_tcp",
+        side_effect=[httpcore.ConnectError("reset"), stream],
+    ) as connect:
+        assert telegram._call("sendMessage", chat_id=1, text="x") == {"ok": True}
+    assert connect.call_count == 2
 
 
 def test_telegram_keyboard_label_sets_the_language(fake_redis):

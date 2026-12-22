@@ -32,9 +32,15 @@ def _token() -> str:
     return os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 
 
+def _client(timeout: float) -> httpx.Client:
+    """About 1% of the connections from the server to Telegram are reset. Only
+    the connection is retried, never a request already sent: no double message."""
+    return httpx.Client(transport=httpx.HTTPTransport(retries=3), timeout=timeout)
+
+
 def _call(method: str, **payload) -> dict:
-    response = httpx.post(f"{API}/bot{_token()}/{method}", json=payload, timeout=30)
-    return response.json()
+    with _client(30) as client:
+        return client.post(f"{API}/bot{_token()}/{method}", json=payload).json()
 
 
 def menu_keyboard() -> dict:
@@ -74,12 +80,12 @@ def send(chat_id: int, texts: list[str]) -> None:
 
 
 def send_voice(chat_id: int, audio: bytes) -> None:
-    response = httpx.post(
-        f"{API}/bot{_token()}/sendVoice",
-        data={"chat_id": chat_id},
-        files={"voice": ("togolm.mp3", audio, "audio/mpeg")},
-        timeout=60,
-    )
+    with _client(60) as client:
+        response = client.post(
+            f"{API}/bot{_token()}/sendVoice",
+            data={"chat_id": chat_id},
+            files={"voice": ("togolm.mp3", audio, "audio/mpeg")},
+        )
     if response.status_code >= 400:
         logger.error("Telegram voice refused (%s): %s", response.status_code, response.text[:300])
         log_event("telegram", "send_refused", f"voice {response.status_code}")
@@ -89,7 +95,8 @@ def _download_voice(file_id: str) -> bytes | None:
     info = _call("getFile", file_id=file_id).get("result") or {}
     if not info.get("file_path") or info.get("file_size", 0) > MAX_VOICE_BYTES:
         return None
-    response = httpx.get(f"{API}/file/bot{_token()}/{info['file_path']}", timeout=60)
+    with _client(60) as client:
+        response = client.get(f"{API}/file/bot{_token()}/{info['file_path']}")
     return response.content if response.status_code == 200 else None
 
 

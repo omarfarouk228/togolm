@@ -198,6 +198,25 @@ def test_whatsapp_down_then_up_sends_one_mail_each(monkeypatch, marker):
     conn.close()
 
 
+@pytest.mark.parametrize(
+    ("resets", "expected", "calls"), [(1, "ok", 2), (2, "ok", 3), (3, "down", 3)]
+)
+def test_dropped_connections_are_retried_before_telegram_is_down(
+    monkeypatch, resets, expected, calls
+):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setattr(usage, "RETRY_DELAY_S", 0)
+    answer = _response(200, {"ok": True, "result": {"url": "https://api.togolm.com/x"}})
+    reset = httpx.ConnectError("[Errno 104] Connection reset by peer")
+    since = usage.datetime.datetime(2000, 1, 1)
+    with (
+        patch.object(usage, "_recent", return_value=0),
+        patch.object(usage.httpx, "get", side_effect=[reset] * resets + [answer]) as get,
+    ):
+        assert usage._check_telegram(None, since)[0] == expected
+    assert get.call_count == calls
+
+
 def test_refused_sends_put_whatsapp_down(monkeypatch, marker):
     monkeypatch.setenv("WHATSAPP_TOKEN", "t")
     monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "1")

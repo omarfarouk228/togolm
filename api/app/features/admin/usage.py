@@ -19,6 +19,7 @@ import datetime
 import io
 import logging
 import os
+import time
 from collections.abc import Iterator
 
 import httpx
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 CHANNELS = ("web", "api", "telegram", "whatsapp", "demo")
 MONITORED = ("web", "api", "telegram", "whatsapp")
 WINDOW_MIN = 30  # errors counted over the last 30 minutes
+ATTEMPTS = 3
+RETRY_DELAY_S = 3
 SITE_URL = os.getenv("SITE_URL", "https://togolm.com")
 ALERT_EMAIL_KEY = "alert_email"
 
@@ -352,9 +355,20 @@ def _recent(conn, sql: str, params: tuple) -> int:
         return cur.fetchone()[0] or 0
 
 
+def _get(url: str, **kwargs) -> httpx.Response:
+    """GET, tried 3 times: one dropped connection is not an outage."""
+    for attempt in range(ATTEMPTS):
+        try:
+            return httpx.get(url, timeout=10, **kwargs)
+        except httpx.TransportError:
+            if attempt == ATTEMPTS - 1:
+                raise
+            time.sleep(RETRY_DELAY_S)
+
+
 def _check_web(conn, since) -> tuple[str, str | None]:
     try:
-        response = httpx.get(SITE_URL, timeout=20, follow_redirects=True)
+        response = _get(SITE_URL, follow_redirects=True)
     except httpx.HTTPError as exc:
         return "down", f"site injoignable ({type(exc).__name__})"
     if response.status_code >= 500:
@@ -384,7 +398,7 @@ def _check_telegram(conn, since) -> tuple[str, str | None]:
     if not token:
         return "off", "TELEGRAM_BOT_TOKEN absent"
     try:
-        info = httpx.get(f"https://api.telegram.org/bot{token}/getWebhookInfo", timeout=20).json()
+        info = _get(f"https://api.telegram.org/bot{token}/getWebhookInfo").json()
     except (httpx.HTTPError, ValueError) as exc:
         return "down", f"Telegram injoignable ({type(exc).__name__})"
     if not info.get("ok"):
@@ -405,11 +419,10 @@ def _check_whatsapp(conn, since) -> tuple[str, str | None]:
         return "off", "WHATSAPP_TOKEN ou WHATSAPP_PHONE_NUMBER_ID absent"
     version = os.getenv("WHATSAPP_GRAPH_VERSION", "v27.0")
     try:
-        response = httpx.get(
+        response = _get(
             f"https://graph.facebook.com/{version}/{phone_id}",
             params={"fields": "status,display_phone_number"},
             headers={"Authorization": f"Bearer {token}"},
-            timeout=20,
         )
     except httpx.HTTPError as exc:
         return "down", f"Meta injoignable ({type(exc).__name__})"
