@@ -91,3 +91,20 @@ def test_local_language_translation_keeps_unknown_words_and_greetings():
     assert "salutation" in text
     assert "[fonyo]" in text  # unknown words are copied in brackets
     assert text.endswith("Mbenade, le fonyo de ma")
+
+
+def test_off_topic_prompt_carries_the_answer_language():
+    from rag.generation import chains
+    from rag.generation.prompts import OFF_TOPIC_PROMPT
+
+    def system_text(language):
+        messages = OFF_TOPIC_PROMPT.format_messages(
+            question="Mahɔ gado ɖo?",
+            history=[],
+            language_instruction=chains._off_topic_language(language),
+        )
+        return messages[0].content
+
+    assert "réponds en éwé" in system_text("ee")
+    assert "réponds en kabiyè" in system_text("kbp")
+    assert "CONSIGNE DE LANGUE" not in system_text("fr")

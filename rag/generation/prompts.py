@@ -194,7 +194,9 @@ RAG_ANSWER_PROMPT = ChatPromptTemplate.from_messages(
 
 OFF_TOPIC_PROMPT = ChatPromptTemplate.from_messages(
     [
-        ("system", OFF_TOPIC_SYSTEM),
+        # language_instruction: empty in French; for another language it also
+        # covers the redirect sentence of rule 4 (examples + instruction).
+        ("system", OFF_TOPIC_SYSTEM + "\n\n{language_instruction}"),
         MessagesPlaceholder("history", optional=True),
         ("human", "{question}"),
     ]

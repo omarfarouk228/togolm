@@ -271,17 +271,28 @@ def _generate_answer(
     )
 
 
-def answer_without_corpus(question: str, history: History) -> str:
+def _off_topic_language(language: str | None) -> str:
+    """The answer-language instruction of an off-topic reply. Without it the
+    reply came in French to a user who chose Éwé, and was then read aloud by
+    the Éwé voice."""
+    return examples_block(language or "fr") + language_instruction(language)
+
+
+def answer_without_corpus(question: str, history: History, language: str = "fr") -> str:
     """Answer an off-topic message without corpus context (graph off_topic_node)."""
     if not llm_available():
         return OFF_TOPIC_GREETING
     chain = (
-        OFF_TOPIC_PROMPT | get_chat_model_with_fallback(max_output_tokens=200) | StrOutputParser()
+        OFF_TOPIC_PROMPT | get_chat_model_with_fallback(max_output_tokens=300) | StrOutputParser()
     )
     try:
         return (
             chain.invoke(
-                {"question": question, "history": _history_messages(history, limit=4, truncate=300)}
+                {
+                    "question": question,
+                    "history": _history_messages(history, limit=4, truncate=300),
+                    "language_instruction": _off_topic_language(language),
+                }
             )
             or ""
         )
@@ -463,16 +474,17 @@ def stream_answer(
 
 
 def stream_without_corpus(
-    question: str, history: History | None = None
+    question: str, history: History | None = None, language: str = "fr"
 ) -> Iterator[tuple[str, str]]:
     """Stream an off-topic reply, handling missing key and failures internally."""
     if not llm_available():
         yield ("chunk", OFF_TOPIC_GREETING)
         return
-    model = get_chat_model_with_fallback(max_output_tokens=200, streaming=True)
+    model = get_chat_model_with_fallback(max_output_tokens=300, streaming=True)
     messages = OFF_TOPIC_PROMPT.format_messages(
         question=question,
         history=_history_messages(history or [], limit=4, truncate=300),
+        language_instruction=_off_topic_language(language),
     )
     try:
         for chunk in model.stream(messages):

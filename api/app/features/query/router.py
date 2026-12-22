@@ -355,7 +355,8 @@ def _stream_off_topic(
 ) -> Iterator[str]:
     yield _status("generating")
     for event_type, text in _stream_with_heartbeat(
-        lambda: generation.stream_without_corpus(question, request.history or []), "generating"
+        lambda: generation.stream_without_corpus(question, request.history or [], request.language),
+        "generating",
     ):
         yield _frame(event_type, text)
     latency_ms = int((time.monotonic() - t0) * 1000)
@@ -380,7 +381,9 @@ def _run_image_query(request: QueryRequest) -> QueryGraphResult:
     # image, but an image whose content is itself off-topic (e.g. a code screenshot) must
     # still be redirected like a text-only off-topic message would be.
     if generation.route_query(search_question, request.history or []) == "off_topic":
-        answer = generation.answer_without_corpus(request.question, request.history or [])
+        answer = generation.answer_without_corpus(
+            request.question, request.history or [], request.language
+        )
         return QueryGraphResult(
             answer=answer,
             chunks=[],
