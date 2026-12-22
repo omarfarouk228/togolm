@@ -49,7 +49,7 @@ def build_query_graph(
     *,
     is_trivially_off_topic: Callable[[str, bool], bool],
     route_query: Callable[[str, HistoryMessages], str],
-    answer_without_corpus: Callable[[str, HistoryMessages], str],
+    answer_without_corpus: Callable[[str, HistoryMessages, str], str],
     rewrite_question: Callable[[str, HistoryMessages], str],
     retriever: Callable[..., list[Any]],
     answer_builder: Callable[..., str],
@@ -80,7 +80,9 @@ def build_query_graph(
     def off_topic_node(state: QueryGraphState) -> dict:
         history = state.get("history", [])
         return {
-            "answer": answer_without_corpus(state["question"], history),
+            "answer": answer_without_corpus(
+                state["question"], history, state.get("language", "fr")
+            ),
             "chunks": [],
             "search_question": state["question"],
             "search_category": state.get("category"),
@@ -166,7 +168,7 @@ def _get_default_graph(top_k: int = 5):
             _default_graph = build_query_graph(
                 is_trivially_off_topic=lambda q, h: _cls.is_trivially_off_topic(q, h),
                 route_query=lambda q, h: _gen.route_query(q, h),
-                answer_without_corpus=lambda q, h: _gen.answer_without_corpus(q, h),
+                answer_without_corpus=lambda q, h, lang: _gen.answer_without_corpus(q, h, lang),
                 rewrite_question=lambda q, h: _gen.rewrite_question_with_history(q, h),
                 retriever=lambda **kwargs: _ret.retrieve(**kwargs),
                 answer_builder=lambda q, c, **kwargs: _gen.build_answer(q, c, **kwargs),
