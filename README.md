@@ -280,6 +280,7 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 | `SPEECH_DAILY_LIMIT` | Spoken answers synthesized per day, all users (default 1000) |
 | `GEMINI_TTS_VOICE`, `MMS_THREADS` | French/English voice (default `Kore`), CPU threads for the MMS voices (default 2) |
 | `EMBED_DAILY_BUDGET` | Texts embedded per day (default 1000, `0` = unlimited) |
+| `QUESTION_RETENTION_DAYS` | Days before the text and user hash of a question are erased for good (default `0` = never, minimum 70) |
 | `BOT_DAILY_LIMIT` | Questions per bot user per day (default 30) |
 | `RAG_HNSW_EF_SEARCH`, `RAG_CONTEXT_NEIGHBORS` | Retrieval tuning |
 

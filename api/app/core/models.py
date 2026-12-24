@@ -93,7 +93,7 @@ class UserQuery(Base):
     __tablename__ = "user_queries"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    question = Column(Text, nullable=False)
+    question = Column(Text)  # NULL once erased (admin/retention.py)
     language = Column(String(10), server_default="fr")
     category = Column(String(100))
     is_off_topic = Column(Boolean, server_default="false")
