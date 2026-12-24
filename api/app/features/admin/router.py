@@ -38,6 +38,7 @@ Usage per channel (site, API, Telegram, WhatsApp, demo):
   GET  /v1/admin/usage               — summary: per channel, languages, days, hours
   GET  /v1/admin/usage/log           — question log with filters
   GET  /v1/admin/usage/export.csv    — the same log as CSV (100 000 rows at most)
+  GET  /v1/admin/usage/history       — users and topics per month, question retention
   GET  /v1/admin/usage/events        — refused sends, failures, down/up
   GET  /v1/admin/usage/health        — last known state of each channel
   POST /v1/admin/usage/health/check  — run the checks now (no e-mail)
@@ -53,7 +54,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.app.core.rate_limit import _get_client_ip
-from api.app.features.admin import service, usage
+from api.app.features.admin import retention, service, usage
 from api.app.features.admin.schemas import (
     AdminLoginRequest,
     AdminLoginResponse,
@@ -457,6 +458,20 @@ def usage_export(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
+
+
+@router.get("/admin/usage/history")
+def usage_history(
+    months: int = Query(12, ge=1, le=36),
+    authorization: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+):
+    _auth(authorization, x_admin_key)
+    conn = get_conn()
+    try:
+        return retention.history(conn, months)
+    finally:
+        conn.close()
 
 
 @router.get("/admin/usage/events")

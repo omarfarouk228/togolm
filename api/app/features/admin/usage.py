@@ -183,6 +183,7 @@ def summary(conn, days: int) -> dict:
             """
             SELECT question, COUNT(*) FROM user_queries
             WHERE created_at >= %s AND status = 'ok' AND NOT is_off_topic
+              AND question IS NOT NULL
             GROUP BY question ORDER BY 2 DESC LIMIT 10
             """,
             (since,),
