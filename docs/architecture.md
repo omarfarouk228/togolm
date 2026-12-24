@@ -81,6 +81,7 @@ Celery worker + Celery beat, broker Redis. Heures de Lomé (UTC).
 | `embed_pending_chunks` | toutes les 15 min | Seule tâche qui écrit des vecteurs : nouveaux extraits, échecs, anciens modèles |
 | `send_alert_digests` | chaque jour 08:00 | Alertes par e-mail, WhatsApp et Telegram, seulement s'il y a du nouveau |
 | `split_journal_officiel` | chaque jour 10:00 | Un document par acte pour les numéros du Journal officiel |
+| `apply_question_retention` | chaque jour 01:00 | Enregistre les totaux d'utilisateurs, puis efface texte, empreinte et détail d'erreur des questions de plus de `QUESTION_RETENTION_DAYS` jours (désactivé par défaut) |
 | `run_retrieval_eval` | lundi 04:00 | Évaluation de la recherche sur le vrai corpus (`evals/`) |
 
 Les crawls n'écrivent jamais de vecteurs : ils ingèrent le texte, et `embed_pending_chunks` vide la file par lots bornés. `EMBED_DAILY_BUDGET` plafonne le nombre de textes vectorisés par jour (`0` = illimité, avec une clé Gemini payante).
@@ -103,14 +104,15 @@ Chaque vecteur garde son modèle dans `chunks.embedding_model` : la recherche ne
 
 ## 3. Base de données
 
-PostgreSQL 16 avec pgvector (`pgvector/pgvector:pg16`), schéma géré par Alembic (15 migrations, appliquées au démarrage du conteneur API).
+PostgreSQL 16 avec pgvector (`pgvector/pgvector:pg16`), schéma géré par Alembic (17 migrations, appliquées au démarrage du conteneur API).
 
 | Table | Contenu |
 |-------|---------|
 | `documents` | Texte, source, catégorie, langue, date, `content_hash`, index plein texte français (`fts_vector`) |
 | `chunks` | Extraits, vecteur 384 dimensions, `embedding_model`; index HNSW cosinus (`m = 16`, `ef_construction = 64`) |
 | `api_keys` | Clés hachées SHA-256 (préfixe `tlm_`), plan, propriétaire |
-| `user_queries` | Journal des questions : latence, hors sujet, extraits trouvés, clé |
+| `user_queries` | Journal des questions : latence, hors sujet, extraits trouvés, clé, empreinte de l'utilisateur |
+| `usage_users` | Utilisateurs distincts et revenus, par jour et par mois : totaux gardés après l'effacement des empreintes |
 | `response_feedback` | Avis sur les réponses |
 | `language_reviews`, `language_review_items` | Relectures des réponses en éwé et kabiyè |
 | `alert_subscriptions` | Alertes par sujet (e-mail en double opt-in, WhatsApp, Telegram) |

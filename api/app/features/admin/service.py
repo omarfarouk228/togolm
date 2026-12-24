@@ -489,7 +489,7 @@ def get_query_stats(conn, days: int) -> dict:
             """
             SELECT question, COUNT(*) AS n
             FROM user_queries
-            WHERE created_at >= %s AND is_off_topic = false
+            WHERE created_at >= %s AND is_off_topic = false AND question IS NOT NULL
             GROUP BY question ORDER BY n DESC LIMIT 10
         """,
             (since,),

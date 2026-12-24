@@ -108,6 +108,12 @@ app.conf.update(
             "schedule": crontab(minute="*/10"),
             "options": {"expires": 9 * MINUTE},
         },
+        # User totals, then erasure of old questions (off by default), at night.
+        "apply-question-retention": {
+            "task": "corpus.tasks.apply_question_retention",
+            "schedule": crontab(hour=1, minute=0),
+            "options": {"expires": 20 * HOUR},
+        },
         # Retrieval quality check against the real corpus, Mondays 04:00.
         "weekly-retrieval-eval": {
             "task": "corpus.tasks.run_retrieval_eval",

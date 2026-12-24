@@ -649,3 +649,18 @@ def check_channels(self) -> list:
         return run_checks(conn)
     finally:
         conn.close()
+
+
+@app.task(bind=True, max_retries=0, soft_time_limit=1200, time_limit=1260)
+def apply_question_retention(self) -> dict:
+    """Store user totals, then erase questions older than
+    QUESTION_RETENTION_DAYS (api/app/features/admin/retention.py)."""
+    _ensure_project_on_path()
+    from api.app.features.admin.retention import apply
+    from db import get_conn
+
+    conn = get_conn()
+    try:
+        return apply(conn)
+    finally:
+        conn.close()

@@ -68,7 +68,7 @@ class PatchKeyRequest(BaseModel):
 
 class QueryItem(BaseModel):
     id: str
-    question: str
+    question: str | None  # None once erased (retention.py)
     language: str | None
     category: str | None
     is_off_topic: bool
