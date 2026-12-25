@@ -652,6 +652,20 @@ def check_channels(self) -> list:
 
 
 @app.task(bind=True, max_retries=0, soft_time_limit=1200, time_limit=1260)
+def classify_questions(self) -> dict:
+    """Topic of the questions without one (api/app/features/admin/topics.py)."""
+    _ensure_project_on_path()
+    from api.app.features.admin.topics import classify_pending
+    from db import get_conn
+
+    conn = get_conn()
+    try:
+        return classify_pending(conn)
+    finally:
+        conn.close()
+
+
+@app.task(bind=True, max_retries=0, soft_time_limit=1200, time_limit=1260)
 def apply_question_retention(self) -> dict:
     """Store user totals, then erase questions older than
     QUESTION_RETENTION_DAYS (api/app/features/admin/retention.py)."""

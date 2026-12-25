@@ -108,6 +108,12 @@ app.conf.update(
             "schedule": crontab(minute="*/10"),
             "options": {"expires": 9 * MINUTE},
         },
+        # Topics first: an erased question can no longer be classified.
+        "classify-questions": {
+            "task": "corpus.tasks.classify_questions",
+            "schedule": crontab(hour=0, minute=30),
+            "options": {"expires": 20 * HOUR},
+        },
         # User totals, then erasure of old questions (off by default), at night.
         "apply-question-retention": {
             "task": "corpus.tasks.apply_question_retention",
