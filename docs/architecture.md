@@ -81,6 +81,7 @@ Celery worker + Celery beat, broker Redis. Heures de Lomé (UTC).
 | `embed_pending_chunks` | toutes les 15 min | Seule tâche qui écrit des vecteurs : nouveaux extraits, échecs, anciens modèles |
 | `send_alert_digests` | chaque jour 08:00 | Alertes par e-mail, WhatsApp et Telegram, seulement s'il y a du nouveau |
 | `split_journal_officiel` | chaque jour 10:00 | Un document par acte pour les numéros du Journal officiel |
+| `classify_questions` | chaque jour 00:30 | Donne un thème, avec Gemini, aux questions que les mots-clés n'ont pas classées (`category_source = 'model'`) |
 | `apply_question_retention` | chaque jour 01:00 | Enregistre les totaux d'utilisateurs, puis efface texte, empreinte et détail d'erreur des questions de plus de `QUESTION_RETENTION_DAYS` jours (désactivé par défaut) |
 | `run_retrieval_eval` | lundi 04:00 | Évaluation de la recherche sur le vrai corpus (`evals/`) |
 

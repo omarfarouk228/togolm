@@ -60,7 +60,7 @@ _CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "passeport",
         "service public",
     ),
-    "agriculture": ("agriculture", "cacao", "cafe", "coton", "elevage", "mais"),
+    "agriculture": ("agriculture", "cacao", "cafe", "coton", "elevage"),
     "culinary": (
         "ayimolou",
         "cuisine togolaise",
