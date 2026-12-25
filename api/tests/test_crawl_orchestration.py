@@ -453,6 +453,7 @@ class TestBeatSchedule:
             "send-alert-digests": 86400,
             "weekly-retrieval-eval": 7 * 86400,
             "check-channels": 10 * 60,
+            "classify-questions": 86400,
             "apply-question-retention": 86400,
         }
         assert set(app.conf.beat_schedule) == set(periods)

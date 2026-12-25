@@ -96,6 +96,7 @@ class UserQuery(Base):
     question = Column(Text)  # NULL once erased (admin/retention.py)
     language = Column(String(10), server_default="fr")
     category = Column(String(100))
+    category_source = Column(String(8))  # "model" (admin/topics.py)
     is_off_topic = Column(Boolean, server_default="false")
     chunks_found = Column(Integer, server_default="0")
     latency_ms = Column(Integer)
