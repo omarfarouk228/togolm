@@ -224,3 +224,111 @@ def test_dnccp_documents_come_from_their_attached_pdf():
     assert item["source"] == "dnccp.gouv.tg"
     assert item["subcategory"] == "plan-passation-jfe"
     assert item["published_at"] == "2026-07-10"
+
+
+def _wordpress_spider(**site):
+    from scrapers.spiders.wp_platform import WordPressPlatformSpider
+
+    class Spider(WordPressPlatformSpider):
+        name = "test_wp"
+        SITES = [
+            {
+                "api": "https://www.exemple.tg",
+                "public": None,
+                "source": "exemple.tg",
+                "category": "culture",
+                "documentation": False,
+                **site,
+            }
+        ]
+
+    return Spider()
+
+
+CATEGORIES_URL = "https://www.exemple.tg/wp-json/wp/v2/categories?per_page=100"
+
+
+def test_pages_pdfs_and_posts_filter_are_only_requested_when_configured():
+    plain = [r.url for r in _wordpress_spider().parse(_json(CATEGORIES_URL, []))]
+    assert len(plain) == 1 and "/posts?" in plain[0]
+
+    spider = _wordpress_spider(posts_filter="categories=12", pages=["histoire", "faq"], pdfs=True)
+    posts, pages, pdfs = [r.url for r in spider.parse(_json(CATEGORIES_URL, []))]
+    assert posts.endswith("&categories=12")
+    assert "/pages?" in pages and "slug=histoire,faq" in pages
+    assert "/media?" in pdfs and "mime_type=application/pdf" in pdfs
+
+
+def test_static_page_keeps_its_link_and_has_no_publication_date():
+    spider = _wordpress_spider(pages=["histoire"], language="en")
+    page = {
+        "id": 3,
+        "slug": "histoire",
+        "link": "https://www.exemple.tg/histoire/",
+        "date": "2026-12-21T10:00:00",
+        "title": {"rendered": "Histoire"},
+        "content": {"rendered": BODY},
+    }
+    (doc,) = list(
+        spider.parse_pages(
+            _json("https://www.exemple.tg/wp-json/wp/v2/pages?slug=histoire", [page])
+        )
+    )
+    assert doc["url"] == "https://www.exemple.tg/histoire/"
+    assert doc["published_at"] is None
+    assert (doc["category"], doc["language"]) == ("culture", "en")
+
+
+def test_media_pdfs_skip_pattern_pagination_and_bare_domain_files():
+    spider = _wordpress_spider(pdfs=True, pdf_skip=r"hypotheques-\d{4}")
+    base = "https://exemple.tg/wp-content/uploads/"
+    media = [
+        {"id": 1, "title": {"rendered": "Code"}, "source_url": base + "code.pdf"},
+        {"id": 2, "title": {"rendered": "H"}, "source_url": base + "hypotheques-2021-12.pdf"},
+    ]
+    listing = _json("https://www.exemple.tg/wp-json/wp/v2/media?page=1", media, total_pages=2)
+    pdf, following = list(spider.parse_pdfs(listing, page=1))
+    assert pdf.url == base + "code.pdf"
+    assert "page=2" in following.url
+    assert spider._site(pdf.url)["source"] == "exemple.tg"
+
+
+def test_extra_types_default_subcategory_shortcodes_and_noise_before_json():
+    spider = _wordpress_spider(types={"mec-events": "agenda"}, default_subcategory="sport")
+    _, events = list(spider.parse(_json(CATEGORIES_URL, [])))
+    assert "/mec-events?" in events.url
+    entry = {
+        "id": 9,
+        "slug": "concert",
+        "link": "https://www.exemple.tg/events/concert/",
+        "date": "2026-11-02T10:00:00",
+        "title": {"rendered": "Concert"},
+        "content": {"rendered": '[vc_row css=".a{b:c}"]' + BODY + "[/vc_row]"},
+        "categories": [],
+    }
+    (event,) = list(spider.parse_type(_json(events.url, [entry]), "mec-events", page=1))
+    assert (event["subcategory"], event["url"]) == ("agenda", entry["link"])
+    assert "vc_row" not in event["raw_content"]
+
+    noisy = TextResponse(
+        url="https://www.exemple.tg/wp-json/wp/v2/posts?page=1",
+        body=("<style id='a'>.a{b:c}</style>" + json.dumps([entry])).encode(),
+        encoding="utf-8",
+    )
+    (post,) = list(spider.parse_posts(noisy, page=1))
+    assert post["subcategory"] == "sport"
+
+
+def test_new_spiders_declare_the_sources_already_stored():
+    from scrapers.spiders.culture_sites_spider import CultureSitesSpider
+    from scrapers.spiders.otr_spider import OtrSpider
+    from scrapers.spiders.public_bodies_spider import PublicBodiesSpider
+    from scrapers.spiders.wp_press_spider import WpPressSpider
+
+    assert OtrSpider().sources == ("otr.tg",)
+    assert "numerique.gouv.tg" in GouvPlatformSpider().sources
+    for cls in (CultureSitesSpider, PublicBodiesSpider, WpPressSpider):
+        spider = cls()
+        assert len(set(spider.sources)) == len(cls.SITES)
+        for site in cls.SITES:  # a media or API URL must lead back to its own site
+            assert spider._site(site["api"] + "/wp-json/")["source"] == site["source"]
