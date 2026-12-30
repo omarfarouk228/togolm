@@ -37,8 +37,11 @@ from rag.generation.prompts import (
     IMAGE_CONTEXT_ANSWER_SYSTEM,
     IMAGE_UNDERSTANDING_SYSTEM,
     LOCAL_LANGUAGES,
+    NO_AMOUNT_NOTE,
+    NO_DELAY_NOTE,
     NO_PROCEDURE_CARD_NOTE,
     OFF_TOPIC_PROMPT,
+    PROCEDURE_CARD_NOTE,
     RAG_ANSWER_PROMPT,
     REWRITE_PROMPT,
     ROUTER_PROMPT,
@@ -46,7 +49,15 @@ from rag.generation.prompts import (
     TRANSLATE_TO_FRENCH_PROMPT,
     language_instruction,
 )
-from rag.procedures import PROCEDURE_SOURCES, title_matches
+from rag.procedures import (
+    PROCEDURE_SOURCES,
+    card_text,
+    gives_amount,
+    gives_delay,
+    load_card,
+    title_matches,
+    title_stems,
+)
 from rag.small_talk import ready_reply
 
 History = list[Any]
@@ -177,8 +188,9 @@ def _untrusted(text: Any) -> str:
     return _CLOSED_SITES_RE.sub("", _CONTEXT_DELIMITER_RE.sub("", str(text)))
 
 
-def _format_context(chunks: list[Any]) -> str:
-    """Retrieved passages, framed as untrusted reference material (rule 14 of RAG_SYSTEM)."""
+def _format_context(chunks: list[Any], whole_cards: int = 0) -> str:
+    """Retrieved passages, framed as untrusted reference material (rule 14 of
+    RAG_SYSTEM). The first `whole_cards` are official cards, cut much later."""
 
     def _header(c: Any) -> str:
         date = getattr(c, "published_at", None) or "date inconnue"
@@ -187,7 +199,9 @@ def _format_context(chunks: list[Any]) -> str:
     # Retrieved chunks now carry their neighbours (~180 words); the old 600-char
     # cut kept barely one chunk of them.
     context = "\n\n".join(
-        f"{_header(c)}\n{_untrusted(c.content)[:MAX_CHUNK_CONTEXT_CHARS]}" for c in chunks
+        f"{_header(c)}\n"
+        f"{_untrusted(c.content)[: MAX_CARD_CHARS if i < whole_cards else MAX_CHUNK_CONTEXT_CHARS]}"
+        for i, c in enumerate(chunks)
     )
     return f"{CONTEXT_OPEN}\n{context or '(aucun document disponible)'}\n{CONTEXT_CLOSE}"
 
@@ -225,16 +239,48 @@ def _is_card(chunk: Any) -> bool:
     return str(chunk.source).removeprefix("www.") in PROCEDURE_SOURCES
 
 
+MAX_CARDS = 2  # a document's obtention and its renewal, or one procedure on two sites
+MAX_CARD_CHARS = 3500
+
+
+def _matching_cards(chunks: list[Any], question: str) -> list[Any]:
+    """The passages of official cards about the question, best title first."""
+    stems = title_stems(question)
+    found = {c.url: c for c in chunks if _is_card(c) and title_matches(question, str(c.title))}
+    return sorted(found.values(), key=lambda c: -len(stems & title_stems(c.title)))[:MAX_CARDS]
+
+
 def _context_section(chunks: list[Any], question: str = "") -> str:
-    """The framed passages, then a reminder when no official card among them is
-    about the question (a post-box renewal is no card for a licence renewal).
+    """The framed passages, then a reminder about the official procedure cards.
 
     Said here, next to the question: as a system rule, the model kept applying
-    delays and prices from the press to another procedure (2026-12-30)."""
-    if not chunks or any(_is_card(c) and title_matches(question, str(c.title)) for c in chunks):
+    delays and prices from the press to another procedure (2026-12-30).
+
+    With a card about the question, the whole card comes first: the passage
+    found by the search is one part of it, and the model made up what it did
+    not see, or what the card itself does not give ("le tarif varie")."""
+    matching = _matching_cards(chunks, question)
+    if not chunks:
         return _format_context(chunks)
-    context = _format_context(_without_other_acts_figures(chunks, question))
-    return f"{context}\n\n{NO_PROCEDURE_CARD_NOTE}"
+    if not matching:
+        # A post-box renewal is no card for a licence renewal.
+        context = _format_context(_without_other_acts_figures(chunks, question))
+        return f"{context}\n\n{NO_PROCEDURE_CARD_NOTE}"
+    cards = [(c, card) for c in matching if (card := load_card(c.url))]
+    if not cards:
+        return _format_context(chunks)
+    urls = {c.url for c, _ in cards}
+    whole = [
+        replace(c, title=f"FICHE OFFICIELLE COMPLÈTE : {c.title}", content=card_text(card))
+        for c, card in cards
+    ]
+    others = [c for c in chunks if c.url not in urls]
+    note = PROCEDURE_CARD_NOTE
+    if not any(gives_amount(card) for _, card in cards):
+        note += NO_AMOUNT_NOTE
+    if not any(gives_delay(card) for _, card in cards):
+        note += NO_DELAY_NOTE
+    return f"{_format_context([*whole, *others], len(whole))}\n\n{note}"
 
 
 def extractive_answer(chunks: list[Any]) -> str:
