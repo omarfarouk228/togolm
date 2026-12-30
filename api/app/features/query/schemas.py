@@ -64,6 +64,9 @@ class QueryRequest(BaseModel):
     max_tokens: int = Field(3000, ge=50, le=4096)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=20)
     image: ImageAttachment | None = None
+    spoken: bool = Field(
+        False, description="Streaming only: a short answer without formatting, to be read aloud"
+    )
 
     @field_validator("language")
     @classmethod
@@ -143,6 +146,9 @@ class AudioAttachment(BaseModel):
 class TranscribeRequest(BaseModel):
     audio: AudioAttachment
     language: str = "fr"
+    translate: bool = Field(
+        True, description="false: no French translation, the transcription comes sooner"
+    )
 
     @field_validator("language")
     @classmethod

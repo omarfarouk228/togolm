@@ -14,10 +14,13 @@ import os
 
 from api.app.core.redis import get_redis
 from rag.generation import speech
+from rag.small_talk import is_ready_text
 
 logger = logging.getLogger("togolm.speech")
 
 CACHE_TTL_S = 6 * 3600
+# Ready replies to small talk never change: a few short recordings, kept long.
+READY_CACHE_TTL_S = 30 * 86400
 DAILY_LIMIT = int(os.getenv("SPEECH_DAILY_LIMIT", "1000"))
 
 
@@ -57,8 +60,9 @@ def speak(markdown: str, language: str, part: int | None = None) -> bytes | None
         logger.debug("Speech cache unavailable", exc_info=True)
     _count_one()
     audio = speech.synthesize(text, language)
+    ttl = READY_CACHE_TTL_S if is_ready_text(text) else CACHE_TTL_S
     try:
-        get_redis().set(key, base64.b64encode(audio).decode(), ex=CACHE_TTL_S)
+        get_redis().set(key, base64.b64encode(audio).decode(), ex=ttl)
     except Exception:
         logger.debug("Speech not cached", exc_info=True)
     return audio

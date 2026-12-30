@@ -67,7 +67,7 @@ def test_transcribe_endpoint(client: TestClient):
         "language": "ee",
         "spoken_language": "ee",
     }
-    t.assert_called_once_with("audio/webm", "AAAA", "ee")
+    t.assert_called_once_with("audio/webm", "AAAA", "ee", True)
 
 
 def test_empty_transcription_is_a_422(client: TestClient):
@@ -80,3 +80,54 @@ def test_empty_transcription_is_a_422(client: TestClient):
     ):
         resp = client.post("/v1/transcribe", json={"audio": AUDIO, "language": "ee"})
     assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("translate", [True, False])
+def test_translation_is_only_asked_for_when_wanted(monkeypatch, translate):
+    from rag.generation import audio
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    calls = []
+
+    class Models:
+        def generate_content(self, model, contents, config):
+            calls.append((model, contents[1], config.http_options.timeout))
+            if len(calls) == 1:
+                raise TimeoutError("slow")
+            return type("R", (), {"text": '{"langue": "fr", "transcription": "Bonjour"}'})()
+
+    monkeypatch.setattr(audio, "_client", lambda key: type("C", (), {"models": Models()})())
+    result = audio.transcribe_audio("audio/webm", "AAAA", "fr", translate)
+
+    # French needs no translation: the text itself, without asking the model.
+    expected = "Bonjour" if translate else ""
+    assert result == {"text": "Bonjour", "translation_fr": expected, "spoken_language": "fr"}
+    assert all(("francais" in prompt) is translate for _, prompt, _ in calls)
+    # A slow first model gives way quickly, the fallback gets the full time.
+    assert [timeout for _, _, timeout in calls] == [10_000] * len(calls)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("heard", "expected_models"),
+    [("fr", ["leger"]), ("en", ["leger"]), ("ee", ["leger", "principal"])],
+)
+def test_ewe_spoken_to_the_default_language_goes_to_the_usual_model(
+    monkeypatch, heard, expected_models
+):
+    from rag.generation import audio
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    monkeypatch.setenv("GEMINI_TRANSCRIBE_MODEL", "leger")
+    monkeypatch.setenv("GEMINI_MODEL", "principal")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "secours")
+    used = []
+
+    class Models:
+        def generate_content(self, model, contents, config):
+            used.append(model)
+            return type("R", (), {"text": f'{{"langue": "{heard}", "transcription": "x"}}'})()
+
+    monkeypatch.setattr(audio, "_client", lambda key: type("C", (), {"models": Models()})())
+    audio.transcribe_audio("audio/ogg", "AAAA", "fr")
+    assert used == expected_models

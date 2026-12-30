@@ -40,9 +40,11 @@ from rag.generation.prompts import (
     RAG_ANSWER_PROMPT,
     REWRITE_PROMPT,
     ROUTER_PROMPT,
+    SPOKEN_ANSWER,
     TRANSLATE_TO_FRENCH_PROMPT,
     language_instruction,
 )
+from rag.small_talk import ready_reply
 
 History = list[Any]
 Intent = Literal["on_topic", "off_topic"]
@@ -280,6 +282,8 @@ def _off_topic_language(language: str | None) -> str:
 
 def answer_without_corpus(question: str, history: History, language: str = "fr") -> str:
     """Answer an off-topic message without corpus context (graph off_topic_node)."""
+    if reply := ready_reply(question, language, len(history) // 2):
+        return reply
     if not llm_available():
         return OFF_TOPIC_GREETING
     chain = (
@@ -454,6 +458,7 @@ def stream_answer(
     history: History | None = None,
     max_output_tokens: int = 2048,
     language: str = "fr",
+    spoken: bool = False,
 ) -> Iterator[tuple[str, str]]:
     """Stream a RAG answer. Raises on LLM failure so the caller can fall back."""
     history_msgs = _history_messages(history or [], limit=6, truncate=400)
@@ -461,7 +466,8 @@ def stream_answer(
         context=_format_context(chunks),
         question=question,
         history=history_msgs,
-        language_instruction=_language_section(language, question),
+        language_instruction=_language_section(language, question)
+        + (SPOKEN_ANSWER if spoken else ""),
     )
     model = get_chat_model_with_fallback(max_output_tokens=max_output_tokens, streaming=True)
     try:
@@ -477,6 +483,9 @@ def stream_without_corpus(
     question: str, history: History | None = None, language: str = "fr"
 ) -> Iterator[tuple[str, str]]:
     """Stream an off-topic reply, handling missing key and failures internally."""
+    if reply := ready_reply(question, language, len(history or []) // 2):
+        yield ("chunk", reply)
+        return
     if not llm_available():
         yield ("chunk", OFF_TOPIC_GREETING)
         return

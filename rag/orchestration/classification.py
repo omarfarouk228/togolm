@@ -9,6 +9,8 @@ a structured LLM call inside the graph.
 
 import re
 
+from rag.small_talk import is_small_talk
+
 _GREETINGS_RE = re.compile(
     r"^\s*(hello|hi|hey|bonjour|salut|bonsoir|bonne\s*nuit|good\s*morning|good\s*evening|"
     r"coucou|allo|allô|yo|ok|okay|merci|thanks|thank\s*you|au\s*revoir|bye|bonne\s*journée|"
@@ -19,8 +21,8 @@ _MATH_RE = re.compile(r"^\s*[\d\s\+\-\*\/\^\(\)=.,]+\s*$")
 
 
 def is_trivially_off_topic(question: str, has_history: bool = False) -> bool:
-    """Return True only for obvious non-domain messages: greetings, bare math,
-    or messages too short to carry a real question (< 3 words).
+    """Return True only for obvious non-domain messages: greetings, small talk,
+    bare math, or messages too short to carry a real question (< 3 words).
 
     The short-message rule only applies with no prior conversation: inside an
     ongoing exchange, a short reply ("Explique", "Et Ewe ?") is almost always
@@ -30,6 +32,8 @@ def is_trivially_off_topic(question: str, has_history: bool = False) -> bool:
     """
     q = question.strip()
     if _GREETINGS_RE.match(q):
+        return True
+    if is_small_talk(q):
         return True
     if _MATH_RE.match(q):
         return True

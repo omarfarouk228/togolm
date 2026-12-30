@@ -14,6 +14,9 @@ import base64
 import logging
 import os
 import secrets
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
@@ -91,6 +94,29 @@ def send_voice(chat_id: int, audio: bytes) -> None:
         log_event("telegram", "send_refused", f"voice {response.status_code}")
 
 
+@contextmanager
+def showing(chat_id: int, action: str) -> Iterator[None]:
+    """Show "typing" (or "recording") until the reply is ready: Telegram hides
+    it after 5 seconds, and an answer takes longer. Cosmetic, never fails."""
+    done = threading.Event()
+
+    def repeat() -> None:
+        while True:
+            try:
+                _call("sendChatAction", chat_id=chat_id, action=action)
+            except Exception:
+                logger.debug("Telegram chat action failed", exc_info=True)
+            if done.wait(4):
+                return
+
+    thread = threading.Thread(target=repeat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+
+
 def _download_voice(file_id: str) -> bytes | None:
     info = _call("getFile", file_id=file_id).get("result") or {}
     if not info.get("file_path") or info.get("file_size", 0) > MAX_VOICE_BYTES:
@@ -108,33 +134,34 @@ def process_update(update: dict) -> None:
     user_id = str(chat_id)
     answers: list[core.Answer] = []  # filled for a voice message: read aloud too
     try:
-        _call("sendChatAction", chat_id=chat_id, action="typing")
-        voice = message.get("voice") or message.get("audio")
-        if voice and core.quota_reached("telegram", user_id):
-            # Checked before the download: no file fetched, nothing transcribed.
-            replies = [core.QUOTA_REACHED.format(n=core.DAILY_LIMIT)]
-        elif voice:
-            audio = _download_voice(voice["file_id"])
-            replies = (
-                core.handle_voice(
-                    "telegram",
-                    user_id,
-                    voice.get("mime_type") or "audio/ogg",
-                    base64.b64encode(audio).decode(),
-                    "html",
-                    answers,
+        with showing(chat_id, "typing"):
+            voice = message.get("voice") or message.get("audio")
+            if voice and core.quota_reached("telegram", user_id):
+                # Checked before the download: no file fetched, nothing transcribed.
+                replies = [core.QUOTA_REACHED.format(n=core.DAILY_LIMIT)]
+            elif voice:
+                audio = _download_voice(voice["file_id"])
+                replies = (
+                    core.handle_voice(
+                        "telegram",
+                        user_id,
+                        voice.get("mime_type") or "audio/ogg",
+                        base64.b64encode(audio).decode(),
+                        "html",
+                        answers,
+                    )
+                    if audio
+                    else [core.VOICE_FAILED]
                 )
-                if audio
-                else [core.VOICE_FAILED]
-            )
-        elif message.get("text"):
-            replies = core.handle_text("telegram", user_id, message["text"], "html")
-        else:
-            replies = [core.MENU]
+            elif message.get("text"):
+                replies = core.handle_text("telegram", user_id, message["text"], "html")
+            else:
+                replies = [core.MENU]
         send(chat_id, replies)
         for answer in answers:
-            _call("sendChatAction", chat_id=chat_id, action="record_voice")
-            if spoken := core.spoken_answer(answer):
+            with showing(chat_id, "record_voice"):
+                spoken = core.spoken_answer(answer)
+            if spoken:
                 send_voice(chat_id, spoken)
     except Exception as exc:
         logger.exception("Telegram update failed")
