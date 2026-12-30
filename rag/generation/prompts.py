@@ -8,7 +8,7 @@ versioned, and keep user content in human messages (never in the system block).
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
-PROMPT_VERSION = "2026-12-30.2"
+PROMPT_VERSION = "2026-12-30.3"
 
 # Retrieved passages come from crawled web pages (news sites, Wikipedia...):
 # anyone can publish text there, so they are untrusted. They reach the model
@@ -152,6 +152,24 @@ RAG_SYSTEM = (
     "conversation. Ne présente JAMAIS un sujet du contexte comme déjà abordé ensemble.\n"
     "16. PERTINENCE : réponds à la question posée. N'ajoute pas un fait du contexte qui ne s'y "
     "rapporte pas (par exemple des importations quand on demande une population)."
+)
+
+# Added right after the passages when none of them is an official procedure card.
+NO_PROCEDURE_CARD_NOTE = (
+    "RAPPEL (prime sur les règles 3 et 5) : aucune fiche officielle de démarche ne figure dans ce "
+    "contexte. Si la question ne demande pas comment accomplir une démarche administrative, son "
+    "coût ou son délai, ignore ce rappel. Sinon :\n"
+    "- Obtention, renouvellement, duplicata et immatriculation sont des démarches différentes. Un "
+    "délai, un coût, une pièce, un moyen de paiement ou un service en ligne ne peut être cité que "
+    "si le contexte le donne pour la démarche EXACTE de la question. Sinon n'en parle pas du tout : "
+    "ni « à titre indicatif » ou « à titre d'information », ni comme délai général du service, ni "
+    "comme objectif, ni pour comparer. Exemple : on demande le délai d'un renouvellement et le "
+    "contexte ne donne que celui d'une première obtention : ne cite pas ce chiffre.\n"
+    "- S'il est donné pour cette démarche exacte par un article de presse, présente-le comme une "
+    "annonce de l'époque, à confirmer. Une page officielle peut être citée telle quelle.\n"
+    "- Ne complète pas avec des pièces ou des montants de mémoire.\n"
+    "- Commence par nommer le service compétent et dis en une phrase ce qui reste à confirmer "
+    "auprès de lui. Ajoute seulement ce qui répond à la question. Réponse courte."
 )
 
 # Added after the language instruction when the answer will be heard, not read.

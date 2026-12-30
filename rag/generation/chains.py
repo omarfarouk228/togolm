@@ -11,6 +11,7 @@ tokens and ``"thinking"`` for reasoning tokens — leaving SSE framing to the ro
 
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -36,6 +37,7 @@ from rag.generation.prompts import (
     IMAGE_CONTEXT_ANSWER_SYSTEM,
     IMAGE_UNDERSTANDING_SYSTEM,
     LOCAL_LANGUAGES,
+    NO_PROCEDURE_CARD_NOTE,
     OFF_TOPIC_PROMPT,
     RAG_ANSWER_PROMPT,
     REWRITE_PROMPT,
@@ -44,6 +46,7 @@ from rag.generation.prompts import (
     TRANSLATE_TO_FRENCH_PROMPT,
     language_instruction,
 )
+from rag.procedures import PROCEDURE_SOURCES
 from rag.small_talk import ready_reply
 
 History = list[Any]
@@ -163,10 +166,15 @@ _CONTEXT_DELIMITER_RE = re.compile(
 )
 
 
+# Sites that old articles still recommend and whose domain no longer exists:
+# the whole sentence goes, or the answer still advises "the online portal".
+_CLOSED_SITES_RE = re.compile(r"[^.!?\n]*(?:www\.)?mit-dgt-dtrf\.tg[^.!?\n]*[.!?]?", re.IGNORECASE)
+
+
 def _untrusted(text: Any) -> str:
     """Text of a crawled page, without the delimiters that frame the context:
     a page must not be able to close the block and write outside it."""
-    return _CONTEXT_DELIMITER_RE.sub("", str(text))
+    return _CLOSED_SITES_RE.sub("", _CONTEXT_DELIMITER_RE.sub("", str(text)))
 
 
 def _format_context(chunks: list[Any]) -> str:
@@ -182,6 +190,46 @@ def _format_context(chunks: list[Any]) -> str:
         f"{_header(c)}\n{_untrusted(c.content)[:MAX_CHUNK_CONTEXT_CHARS]}" for c in chunks
     )
     return f"{CONTEXT_OPEN}\n{context or '(aucun document disponible)'}\n{CONTEXT_CLOSE}"
+
+
+# Renewing or replacing a document, and what a passage about it would mention.
+_DOCUMENT_RE = re.compile(
+    r"\b(permis|passeport|carte|cni|certificat|licence|agr[ée]ment|autorisation|visa|titre|acte)",
+    re.IGNORECASE,
+)
+_ACTS = (
+    re.compile(r"renouvel|expir[ée]|p[ée]rim[ée]", re.IGNORECASE),
+    re.compile(r"duplicata|\bperdu|\bperte|\bvol[ée]?\b", re.IGNORECASE),
+)
+_PRICE_OR_DELAY_SENTENCE_RE = re.compile(
+    r"[^.!?\n]*\d\s?(?:F\s?CFA|francs|h\b|heures|jours|semaines)[^.!?\n]*[.!?]?", re.IGNORECASE
+)
+
+
+def _without_other_acts_figures(chunks: list[Any], question: str) -> list[Any]:
+    """For the renewal or the duplicate of a document, drops the prices and
+    delays of passages that never mention that act: told not to use them, the
+    model still did in 4 answers out of 5 (2026-12-30)."""
+    acts = [act for act in _ACTS if act.search(question)]
+    if not acts or not _DOCUMENT_RE.search(question):
+        return chunks
+    return [
+        c
+        if any(act.search(f"{c.title} {c.content}") for act in acts)
+        else replace(c, content=_PRICE_OR_DELAY_SENTENCE_RE.sub("", c.content))
+        for c in chunks
+    ]
+
+
+def _context_section(chunks: list[Any], question: str = "") -> str:
+    """The framed passages, then a reminder when no official card is among them.
+
+    Said here, next to the question: as a system rule, the model kept applying
+    delays and prices from the press to another procedure (2026-12-30)."""
+    if not chunks or any(str(c.source).removeprefix("www.") in PROCEDURE_SOURCES for c in chunks):
+        return _format_context(chunks)
+    context = _format_context(_without_other_acts_figures(chunks, question))
+    return f"{context}\n\n{NO_PROCEDURE_CARD_NOTE}"
 
 
 def extractive_answer(chunks: list[Any]) -> str:
@@ -273,7 +321,7 @@ def _generate_answer(
     )
     return chain.invoke(
         {
-            "context": _format_context(chunks),
+            "context": _context_section(chunks, question),
             "question": question,
             "history": _history_messages(history, limit=10, truncate=400),
             "language_instruction": _language_section(language, question)
@@ -466,7 +514,7 @@ def _image_context_answer_messages(
     language: str = "fr",
 ) -> list[BaseMessage]:
     text = (
-        f"CONTEXTE :\n{_format_context(chunks)}\n\n"
+        f"CONTEXTE :\n{_context_section(chunks, question)}\n\n"
         f"QUESTION : {question.strip() or 'Que puis-je savoir sur cette image ?'}"
         f"{_image_language(language, question)}\n\nRÉPONSE :"
     )
@@ -492,7 +540,7 @@ def stream_answer(
     """Stream a RAG answer. Raises on LLM failure so the caller can fall back."""
     history_msgs = _history_messages(history or [], limit=10, truncate=400)
     messages = RAG_ANSWER_PROMPT.format_messages(
-        context=_format_context(chunks),
+        context=_context_section(chunks, question),
         question=question,
         history=history_msgs,
         language_instruction=_language_section(language, question)
