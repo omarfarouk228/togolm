@@ -8,7 +8,7 @@ versioned, and keep user content in human messages (never in the system block).
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
-PROMPT_VERSION = "2026-12-30.3"
+PROMPT_VERSION = "2026-12-30.4"
 
 # Retrieved passages come from crawled web pages (news sites, Wikipedia...):
 # anyone can publish text there, so they are untrusted. They reach the model
@@ -154,10 +154,10 @@ RAG_SYSTEM = (
     "rapporte pas (par exemple des importations quand on demande une population)."
 )
 
-# Added right after the passages when none of them is an official procedure card.
+# Added right after the passages when no official procedure card is about the question.
 NO_PROCEDURE_CARD_NOTE = (
-    "RAPPEL (prime sur les règles 3 et 5) : aucune fiche officielle de démarche ne figure dans ce "
-    "contexte. Si la question ne demande pas comment accomplir une démarche administrative, son "
+    "RAPPEL (prime sur les règles 3 et 5) : d'après leurs titres, aucune fiche officielle de ce "
+    "contexte ne porte sur la démarche demandée. Si la question ne demande pas comment accomplir une démarche administrative, son "
     "coût ou son délai, ignore ce rappel. Sinon :\n"
     "- Obtention, renouvellement, duplicata et immatriculation sont des démarches différentes. Un "
     "délai, un coût, une pièce, un moyen de paiement ou un service en ligne ne peut être cité que "
