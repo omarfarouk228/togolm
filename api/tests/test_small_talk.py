@@ -138,3 +138,24 @@ def test_spoken_answers_are_asked_to_be_short(monkeypatch):
     for spoken in (True, False):
         list(chains.stream_answer("Le prix du passeport ?", [], spoken=spoken))
     assert ["RÉPONSE ORALE" in p for p in prompts] == [True, False]
+
+
+def test_spoken_option_reaches_the_answer_without_streaming(monkeypatch):
+    from api.app.features.query import router
+    from api.app.features.query.schemas import QueryRequest
+
+    asked = []
+    monkeypatch.setattr(
+        router.generation, "build_answer", lambda *a, **kw: asked.append(kw.get("spoken")) or "R."
+    )
+    monkeypatch.setattr(
+        router,
+        "run_query_graph",
+        lambda **kw: (
+            kw["answer_builder"] and kw["answer_builder"]("Q", []),
+            type("R", (), {"is_off_topic": True})(),
+        )[1],
+    )
+    router._run_text_query(QueryRequest(question="Le prix du passeport ?", spoken=True))
+    router._run_text_query(QueryRequest(question="Le prix du passeport ?"))
+    assert asked == [True]
