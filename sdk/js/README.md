@@ -55,7 +55,7 @@ for (const question of ["Comment créer une entreprise au Togo ?", "Et pour les 
 }
 ```
 
-`history` is capped at 20 messages server-side; oldest first. `maxTokens` (default 3000, 50–4096) caps the generated answer length.
+`history` is capped at 60 messages server-side; oldest first. `maxTokens` (default 3000, 50–4096) caps the generated answer length.
 
 ### Local development
 

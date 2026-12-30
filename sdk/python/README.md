@@ -53,7 +53,7 @@ for question in ["Comment créer une entreprise au Togo ?", "Et pour les impôts
     history.append({"role": "assistant", "content": result["answer"]})
 ```
 
-`history` is capped at 20 messages server-side; oldest first. `max_tokens` (default 3000, 50–4096) caps the generated answer length.
+`history` is capped at 60 messages server-side; oldest first. `max_tokens` (default 3000, 50–4096) caps the generated answer length.
 
 ### Local development
 

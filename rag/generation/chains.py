@@ -153,6 +153,10 @@ def _history_text(history: History, limit: int = 4, truncate: int = 300) -> str:
 
 MAX_CHUNK_CONTEXT_CHARS = 2000
 
+# A message without a search ("de quoi a-t-on parlé ?") is answered from the
+# conversation itself: all of it, not only the last exchanges.
+RECALL_MESSAGES = 60
+
 
 _CONTEXT_DELIMITER_RE = re.compile(
     "|".join(re.escape(tag) for tag in (CONTEXT_OPEN, CONTEXT_CLOSE)), re.IGNORECASE
@@ -267,7 +271,7 @@ def _generate_answer(
         {
             "context": _format_context(chunks),
             "question": question,
-            "history": _history_messages(history, limit=6, truncate=400),
+            "history": _history_messages(history, limit=10, truncate=400),
             "language_instruction": _language_section(language, question),
         }
     )
@@ -294,7 +298,7 @@ def answer_without_corpus(question: str, history: History, language: str = "fr")
             chain.invoke(
                 {
                     "question": question,
-                    "history": _history_messages(history, limit=4, truncate=300),
+                    "history": _history_messages(history, limit=RECALL_MESSAGES, truncate=300),
                     "language_instruction": _off_topic_language(language),
                 }
             )
@@ -349,6 +353,12 @@ def question_for_pipeline(question: str, language: str) -> str:
 # --- Image-grounded generation -------------------------------------------------
 
 
+def _message_text(message: Any) -> str:
+    """Text of a model reply. Its content can be a list of blocks (Gemini 3
+    joins a signature to the text): str() on it would show the raw list."""
+    return StrOutputParser().invoke(message)
+
+
 def _image_content_block(mime_type: str, data: str) -> dict[str, Any]:
     return {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{data}"}}
 
@@ -367,7 +377,7 @@ def describe_image_question(mime_type: str, data: str, question: str) -> str:
         content: list[Any] = [_image_content_block(mime_type, data), {"type": "text", "text": text}]
         messages = [SystemMessage(IMAGE_UNDERSTANDING_SYSTEM), HumanMessage(content=content)]
         result = get_chat_model_with_fallback(max_output_tokens=150).invoke(messages)
-        rewritten = str(result.content).strip()
+        rewritten = _message_text(result).strip()
         return rewritten or fallback
     except Exception:
         return fallback
@@ -386,7 +396,7 @@ def answer_from_image(
         try:
             messages = _image_answer_messages(mime_type, data, question, history or [], language)
             model = get_chat_model_with_fallback(max_output_tokens=max_output_tokens)
-            return str(model.invoke(messages).content) or NO_CORPUS_ANSWER
+            return _message_text(model.invoke(messages)) or NO_CORPUS_ANSWER
         except Exception:
             pass
     return NO_CORPUS_ANSWER
@@ -405,7 +415,7 @@ def _image_answer_messages(
     content: list[Any] = [_image_content_block(mime_type, data), {"type": "text", "text": text}]
     return [
         SystemMessage(IMAGE_ANSWER_SYSTEM),
-        *_history_messages(history, limit=6, truncate=400),
+        *_history_messages(history, limit=10, truncate=400),
         HumanMessage(content=content),
     ]
 
@@ -434,7 +444,7 @@ def build_answer_with_image(
                 question, chunks, mime_type, data, history or [], language
             )
             model = get_chat_model_with_fallback(max_output_tokens=max_output_tokens)
-            return str(model.invoke(messages).content) or NO_CORPUS_ANSWER
+            return _message_text(model.invoke(messages)) or NO_CORPUS_ANSWER
         except Exception:
             pass
     if not chunks:
@@ -458,7 +468,7 @@ def _image_context_answer_messages(
     content: list[Any] = [_image_content_block(mime_type, data), {"type": "text", "text": text}]
     return [
         SystemMessage(IMAGE_CONTEXT_ANSWER_SYSTEM),
-        *_history_messages(history, limit=6, truncate=400),
+        *_history_messages(history, limit=10, truncate=400),
         HumanMessage(content=content),
     ]
 
@@ -475,7 +485,7 @@ def stream_answer(
     spoken: bool = False,
 ) -> Iterator[tuple[str, str]]:
     """Stream a RAG answer. Raises on LLM failure so the caller can fall back."""
-    history_msgs = _history_messages(history or [], limit=6, truncate=400)
+    history_msgs = _history_messages(history or [], limit=10, truncate=400)
     messages = RAG_ANSWER_PROMPT.format_messages(
         context=_format_context(chunks),
         question=question,
@@ -506,7 +516,7 @@ def stream_without_corpus(
     model = get_chat_model_with_fallback(max_output_tokens=300, streaming=True)
     messages = OFF_TOPIC_PROMPT.format_messages(
         question=question,
-        history=_history_messages(history or [], limit=4, truncate=300),
+        history=_history_messages(history or [], limit=RECALL_MESSAGES, truncate=300),
         language_instruction=_off_topic_language(language),
     )
     try:
