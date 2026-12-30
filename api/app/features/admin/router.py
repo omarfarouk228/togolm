@@ -48,6 +48,7 @@ Usage per channel (site, API, Telegram, WhatsApp, demo):
 """
 
 import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -271,13 +272,15 @@ def list_feedback(
     page_size: int = Query(20, ge=1, le=100),
     status: str | None = Query(None),
     category: str | None = Query(None),
+    channel: Literal["web", "api", "telegram", "whatsapp"] | None = Query(None),
+    commented: bool = Query(False, description="Only reports with a remark"),
     authorization: str | None = Header(default=None),
     x_admin_key: str | None = Header(default=None),
 ):
     _auth(authorization, x_admin_key)
     conn = get_conn()
     try:
-        return service.list_feedback(conn, page, page_size, status, category)
+        return service.list_feedback(conn, page, page_size, status, category, channel, commented)
     finally:
         conn.close()
 

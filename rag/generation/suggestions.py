@@ -66,6 +66,7 @@ def suggest_questions(question: str, answer: str, language: str = "fr") -> list[
             config=types.GenerateContentConfig(
                 http_options=types.HttpOptions(timeout=TIMEOUT_MS),
                 response_mime_type="application/json",
+                response_schema={"type": "ARRAY", "items": {"type": "STRING"}},
                 temperature=0.3,
                 max_output_tokens=300,
                 thinking_config=types.ThinkingConfig(**_thinking_off(model)),

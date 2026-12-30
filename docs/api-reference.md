@@ -58,7 +58,7 @@ Query the Togolese corpus via RAG.
 }
 ```
 
-Optional fields: `language` (`fr`, `en`, `ee` for Éwé, `kbp` for Kabiyè; default `fr`), `max_tokens` (50 to 4096), `history` (up to 20 earlier `{role, content}` messages, for follow-up questions) and `image` (`{data, mime_type}`, base64, to ask about a photo or a scanned document).
+Optional fields: `spoken` (`true`: 2 to 4 plain sentences, to be read aloud), `language` (`fr`, `en`, `ee` for Éwé, `kbp` for Kabiyè; default `fr`), `max_tokens` (50 to 4096), `history` (up to 60 earlier `{role, content}` messages, for follow-up questions) and `image` (`{data, mime_type}`, base64, to ask about a photo or a scanned document).
 
 `category` is optional. It restricts retrieval to documents whose category **or** subcategory matches: news articles are stored as `press` with their topic (`health`, `economy`...) as subcategory, so `"category": "health"` also returns health news. Use a value listed by `GET /v1/categories`.
 
@@ -131,6 +131,40 @@ for await (const event of client.queryStream({ question: "Comment créer une ent
 
 ---
 
+## POST /v1/transcribe
+
+```json
+{ "audio": { "mime_type": "audio/webm", "data": "<base64>" }, "language": "fr", "translate": false }
+```
+
+Accepted types: webm, ogg, mp4, aac, mpeg, wav, about 2 minutes. `language` is the one expected (`fr`, `en`, `ee`, `kbp`); `spoken_language` in the response is the one heard. `translation_fr` is empty with `"translate": false`.
+
+```json
+{ "text": "Quel est le prix du passeport ?", "translation_fr": "", "language": "fr", "spoken_language": "fr" }
+```
+
+---
+
+## POST /v1/speech
+
+```json
+{ "text": "Le passeport coûte 30 000 FCFA.", "language": "fr", "part": 0 }
+```
+
+Returns MP3 bytes. `part` 0 is the first sentence or two, ready sooner; `part` 1 is the rest (204 when there is none). Without `part`, the whole text.
+
+---
+
+## POST /v1/feedback
+
+Report a wrong answer (20 per IP per hour, does not use the quota). `category`: `incorrect`, `broken_source`, `harmful` or `other`.
+
+```json
+{ "category": "incorrect", "question": "...", "answer": "...", "comment": "Le prix a changé", "language": "fr" }
+```
+
+---
+
 ## POST /v1/embed
 
 Generate an embedding vector for a text.
@@ -146,7 +180,7 @@ Generate an embedding vector for a text.
 ```json
 {
   "embedding": [0.023, -0.411, ...],
-  "model": "paraphrase-multilingual-MiniLM-L12-v2",
+  "model": "togolm-embed-v1",
   "token_count": 8
 }
 ```
@@ -160,8 +194,8 @@ Returns the categories that currently hold documents, so filtering on any of the
 **Response**
 ```json
 {
-  "categories": ["administrative", "legal", "education", "economy", "health", "agriculture", "politics", "press"],
-  "total": 8,
+  "categories": ["administrative", "legal", "education", "economy", "health", "agriculture", "politics", "press", "culture", "culinary"],
+  "total": 10,
   "counts": {"administrative": 6, "legal": 771, "health": 412, "culinary": 0, "...": 0}
 }
 ```
@@ -175,12 +209,12 @@ Public corpus statistics.
 **Response**
 ```json
 {
-  "total_documents": 12450,
-  "total_chunks": 89320,
-  "languages": ["fr"],
+  "total_documents": 133903,
+  "total_chunks": 797278,
+  "languages": ["ee", "fr", "kbp"],
   "categories": ["administrative", "legal", ...],  // non-empty categories only
   "last_updated": "2026-05-17T08:00:00Z",
-  "model_version": "togolm-7b-v1"
+  "model_version": "togolm-embed-v1"
 }
 ```
 

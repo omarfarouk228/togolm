@@ -21,7 +21,11 @@ logger = logging.getLogger("togolm.speech")
 
 
 def _thinking_off(model: str) -> dict:
-    # A zero budget turns thinking off on 2.x and 3.x; gemini-3.8-flash rejects "minimal".
+    # Checked in prod on 2026-12-30: gemini-3.5-flash-lite answers 400 to a zero
+    # budget (every light call failed over to a slower model), and
+    # gemini-3.8-flash answers 400 to "minimal".
+    if "lite" in model:
+        return {"thinking_level": "MINIMAL"}
     return {"thinking_budget": 0}
 
 

@@ -633,6 +633,8 @@ def list_feedback(
     page_size: int,
     status: str | None = None,
     category: str | None = None,
+    channel: str | None = None,
+    commented: bool = False,
 ) -> FeedbackListResponse:
     offset = (page - 1) * page_size
     conditions: list[str] = []
@@ -644,6 +646,16 @@ def list_feedback(
     if category:
         conditions.append("category = %s")
         params.append(category)
+    if channel in ("telegram", "whatsapp"):
+        conditions.append("api_key_prefix = %s")
+        params.append(f"bot:{channel}")
+    elif channel == "web":  # same split as the usage statistics
+        conditions.append("api_key_prefix IS NULL")
+    elif channel == "api":
+        conditions.append("api_key_prefix NOT LIKE %s")
+        params.append("bot:%")
+    if commented:  # a tap on "Pas utile" alone has no remark
+        conditions.append("COALESCE(comment, '') <> ''")
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 

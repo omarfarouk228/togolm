@@ -34,7 +34,7 @@ from rag.small_talk import is_small_talk
 logger = logging.getLogger("togolm.bots")
 
 DAILY_LIMIT = int(os.getenv("BOT_DAILY_LIMIT", "30"))
-HISTORY_TURNS = 6  # messages kept (3 questions + 3 answers)
+HISTORY_TURNS = 40  # messages kept (20 questions + 20 answers)
 HISTORY_TTL_S = 24 * 3600
 MAX_MESSAGE_CHARS = 3800  # Telegram and WhatsApp both cap a message at 4096
 LANGUAGES = {"fr": "français", "ee": "éwé", "kbp": "kabiyè", "en": "english"}

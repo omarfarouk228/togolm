@@ -66,6 +66,8 @@ Familles de sources :
 | Économie, finances | finances.gouv.tg, otr.tg, inseed.tg, cnss.tg, togo-port.net |
 | Presse | icilome.com, atop.tg, togoactualite.com, togofirst.com, republiquetogolaise.tg, lomeinfos.com |
 | Éducation, santé | univ-lome.tg, edusup, campus-togo, sante-assurances.gouv.tg |
+| Culture, sport | togocultures.com, institutfrancais-togo.com, togofoot.tg, cuisinetogolaise.com |
+| Données ouvertes, recherche | wikidata.org, d-portal.org, data.humdata.org, projects.worldbank.org, theses.fr |
 | Langues | Wikipédia en éwé (ee) et en kabiyè (kbp), en plus du français |
 
 Réglages Scrapy (`corpus/scrapers/settings.py`) : respect de `robots.txt`, délai entre requêtes, nouvelles tentatives. `SCRAPY_DOWNLOAD_DELAY` et `SCRAPY_CONCURRENT_REQUESTS` les ajustent.
@@ -105,7 +107,7 @@ Chaque vecteur garde son modèle dans `chunks.embedding_model` : la recherche ne
 
 ## 3. Base de données
 
-PostgreSQL 16 avec pgvector (`pgvector/pgvector:pg16`), schéma géré par Alembic (17 migrations, appliquées au démarrage du conteneur API).
+PostgreSQL 16 avec pgvector (`pgvector/pgvector:pg16`), schéma géré par Alembic (18 migrations, appliquées au démarrage du conteneur API).
 
 | Table | Contenu |
 |-------|---------|
@@ -114,7 +116,8 @@ PostgreSQL 16 avec pgvector (`pgvector/pgvector:pg16`), schéma géré par Alemb
 | `api_keys` | Clés hachées SHA-256 (préfixe `tlm_`), plan, propriétaire |
 | `user_queries` | Journal des questions : latence, hors sujet, extraits trouvés, clé, empreinte de l'utilisateur |
 | `usage_users` | Utilisateurs distincts et revenus, par jour et par mois : totaux gardés après l'effacement des empreintes |
-| `response_feedback` | Avis sur les réponses |
+| `response_feedback` | Signalements d'erreurs (site, `/erreur` et « Pas utile » des bots) |
+| `channel_events` | Incidents par canal et avis « Utile / Pas utile » des bots |
 | `language_reviews`, `language_review_items` | Relectures des réponses en éwé et kabiyè |
 | `alert_subscriptions` | Alertes par sujet (e-mail en double opt-in, WhatsApp, Telegram) |
 | `billing_plans`, `payments` | Offres payantes et paiements PayGate |
@@ -235,8 +238,8 @@ PayGate Global (`PAYGATE_API_KEY`), réseaux Flooz et T-Money. Une seule transac
 |--------|------|-------|
 | togolm.com | Next.js 16, React 19, Tailwind CSS 4, Auth.js 5 (Google, lien magique), Drizzle sur une base Postgres séparée | Chat avec historique synchronisé, démarches, corpus, alertes, console développeur, PWA |
 | admin.togolm.com | Next.js 15, TanStack Query 5, Tailwind CSS 3, Recharts | Vue d'ensemble, corpus, clés, requêtes, avis, langues, facturation, santé |
-| `@togolm/sdk` (npm) | JavaScript, `fetch`, types TypeScript | Version 0.2.0 |
-| `togolm` (PyPI) | Python 3.9+, httpx | Version 0.2.0, délai par défaut 120 s |
+| `@togolm/sdk` (npm) | JavaScript, `fetch`, types TypeScript | Version 0.3.0 |
+| `togolm` (PyPI) | Python 3.9+, httpx | Version 0.3.0, délai par défaut 120 s |
 
 Les deux SDK couvrent questions (JSON et SSE, image), recherche, documents, démarches, voix, alertes, usage, rotation de clé et paiements. Historique : [`sdk/CHANGELOG.md`](../sdk/CHANGELOG.md).
 

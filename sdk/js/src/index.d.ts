@@ -35,7 +35,10 @@ export interface PaidPlan {
   quota_per_day: number;
 }
 
+export type Language = "fr" | "en" | "ee" | "kbp";
+
 export type StreamEvent =
+  | { type: "status"; stage: string }
   | { type: "thinking"; text: string }
   | { type: "chunk"; text: string }
   | { type: "sources"; sources: Source[]; latency_ms: number }
@@ -49,10 +52,12 @@ export declare class TogoLMError extends Error {
 export interface QueryParams {
   question: string;
   category?: string;
-  language?: string;
+  language?: Language | (string & {});
   maxTokens?: number;
   history?: HistoryMessage[];
   image?: Attachment;
+  /** A short answer without formatting, to be read aloud. */
+  spoken?: boolean;
 }
 
 export declare class TogoLM {
@@ -74,8 +79,23 @@ export declare class TogoLM {
   recentDocuments(params?: { limit?: number }): Promise<unknown>;
   procedures(params?: { q?: string; limit?: number; offset?: number }): Promise<unknown>;
   procedure(id: string): Promise<unknown>;
-  speech(params: { text: string; language?: "fr" | "en" | "ee" | "kbp"; part?: 0 | 1 }): Promise<Uint8Array | null>;
-  transcribe(params: { audio: Uint8Array | ArrayBuffer; mimeType?: string; language?: "fr" | "ee" | "kbp" }): Promise<{ text: string; [key: string]: unknown }>;
+  speech(params: { text: string; language?: Language; part?: 0 | 1 }): Promise<Uint8Array | null>;
+  transcribe(params: { audio: Uint8Array | ArrayBuffer; mimeType?: string; language?: Language; translate?: boolean }): Promise<{
+    text: string;
+    translation_fr: string;
+    language: string;
+    /** Language heard: fr, en, ee, kbp, autre, or empty. */
+    spoken_language: string;
+  }>;
+  feedback(params: {
+    category: "incorrect" | "broken_source" | "harmful" | "other";
+    question: string;
+    answer: string;
+    comment?: string;
+    sources?: { title?: string; url?: string }[];
+    language?: string;
+  }): Promise<{ id: string; message: string }>;
+  preview(url: string): Promise<unknown>;
   createAlert(params: { email: string; query: string; category?: string }): Promise<unknown>;
   registerKey(params: { email: string; name: string; useCase?: string }): Promise<{
     api_key: string;
