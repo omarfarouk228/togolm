@@ -28,6 +28,7 @@ import redis
 from api.app.core import redis as shared_redis
 from api.app.features.query.querylog import log_event, log_query, user_hash
 from api.app.features.query.schemas import HistoryMessage, QueryRequest
+from rag.small_talk import is_small_talk
 
 logger = logging.getLogger("togolm.bots")
 
@@ -53,6 +54,7 @@ WELCOME = (
     "/stopalertes pour les arrêter\n\n"
     "**Conversation**\n"
     "/nouveau pour repartir de zéro\n"
+    "/erreur pour signaler une erreur dans ma dernière réponse\n"
     "/aide pour revoir ce message"
 )
 # A bare greeting or "who are you?" gets the welcome and its menu (MENU).
@@ -65,8 +67,8 @@ _GREETING_RE = re.compile(
 )
 LANGUAGE_SET = {
     "fr": "C'est noté, je réponds en français.",
-    "ee": "C'est noté, je réponds en éwé (expérimental : signalez les erreurs sur togolm.com/contribute).",
-    "kbp": "C'est noté, je réponds en kabiyè (expérimental : signalez les erreurs sur togolm.com/contribute).",
+    "ee": "C'est noté, je réponds en éwé (expérimental : envoyez /erreur pour signaler une faute).",
+    "kbp": "C'est noté, je réponds en kabiyè (expérimental : envoyez /erreur pour signaler une faute).",
     "en": "Noted, I will answer in English.",
 }
 RESET = "Nouvelle conversation : je ne tiens plus compte des messages précédents."
@@ -117,6 +119,7 @@ MENU_SECTIONS = (
         "Conversation",
         (
             ("nouveau", "Nouvelle conversation", "Oublier les messages précédents"),
+            ("erreur", "Signaler une erreur", "Corriger ma dernière réponse"),
             ("commandes", "Commandes à taper", "Les mêmes choix, à écrire soi-même"),
         ),
     ),
@@ -127,6 +130,14 @@ ALERT_PROMPT = (
     "Quel sujet voulez-vous suivre ? Écrivez-le simplement, par exemple : "
     "appel d'offres informatique"
 )
+
+REPORT_PROMPT = (
+    "Qu'est-ce qui est faux dans ma dernière réponse ? Écrivez-le simplement, "
+    "avec la bonne information ou la bonne formulation si vous la connaissez."
+)
+REPORT_THANKS = "Merci ! Votre signalement est transmis à l'équipe TogoLM."
+REPORT_NOTHING = "Je n'ai pas de réponse récente à corriger. Posez d'abord une question."
+REPORTS_PER_DAY = 20
 
 # Hosts a clickable link may point to besides the sources cited for the answer
 # (every *.gouv.tg host is accepted too). These are the sites the corpus is
@@ -401,6 +412,15 @@ def _command(channel: str, user_id: str, text: str) -> str | None:
     if word in ("nouveau", "new", "reset"):
         _reset(channel, user_id)
         return RESET
+    if word in ("erreur", "error"):
+        words = text.split(maxsplit=1)[1:]
+        if words:
+            return _report(channel, user_id, words[0])
+        if not _history(channel, user_id):
+            return REPORT_NOTHING
+        if not _expect(channel, user_id, "pending_report"):
+            return "Écrivez-le après la commande, par exemple : /erreur le prix a changé"
+        return REPORT_PROMPT
     if word in ("alerte", "alert"):
         return _alert_command(channel, user_id, text.split(maxsplit=1)[1:] or [""])
     if word in ("alertes", "alerts"):
@@ -421,9 +441,7 @@ def _command(channel: str, user_id: str, text: str) -> str | None:
 def menu_choice(channel: str, user_id: str, key: str) -> str:
     """The reply to a menu entry (its id, without MENU_PREFIX)."""
     if key == "alerte":
-        try:
-            _redis().set(_key(channel, user_id, "pending_alert"), "1", ex=15 * 60)
-        except Exception:
+        if not _expect(channel, user_id, "pending_alert"):
             return "Indiquez le sujet suivi, par exemple : /alerte appel d'offres informatique"
         return ALERT_PROMPT
     if key not in {k for _, rows in MENU_SECTIONS for k, _, _ in rows}:
@@ -431,15 +449,62 @@ def menu_choice(channel: str, user_id: str, key: str) -> str:
     return _command(channel, user_id, "/" + key) or MENU
 
 
-def _take_pending_alert(channel: str, user_id: str) -> bool:
-    """True once after "Créer une alerte": the next message is the subject."""
+_PENDING = ("pending_alert", "pending_report")
+
+
+def _expect(channel: str, user_id: str, name: str) -> bool:
+    """The next message answers a question we asked, not one for the assistant.
+    Only the last one asked counts."""
     try:
         pipe = _redis().pipeline()
-        pipe.get(_key(channel, user_id, "pending_alert"))
-        pipe.delete(_key(channel, user_id, "pending_alert"))
+        for other in _PENDING:
+            pipe.delete(_key(channel, user_id, other))
+        pipe.set(_key(channel, user_id, name), "1", ex=15 * 60)
+        pipe.execute()
+        return True
+    except Exception:
+        return False
+
+
+def _take_pending(channel: str, user_id: str, name: str) -> bool:
+    """True once after _expect: the next message is the subject or the report."""
+    try:
+        pipe = _redis().pipeline()
+        pipe.get(_key(channel, user_id, name))
+        pipe.delete(_key(channel, user_id, name))
         return bool(pipe.execute()[0])
     except Exception:
         return False
+
+
+def _report(channel: str, user_id: str, comment: str) -> str:
+    """Send what the user says is wrong with the last answer to the admin,
+    next to the reports made on the site."""
+    from api.app.core.rate_limit import within_limit
+    from api.app.features.feedback.router import FeedbackRequest, record_feedback
+
+    history = _history(channel, user_id)
+    if len(history) < 2:
+        return REPORT_NOTHING
+    if not within_limit("bot-report", f"{channel}:{user_id}", REPORTS_PER_DAY, 86_400):
+        return "Vous avez déjà envoyé beaucoup de signalements aujourd'hui. Merci, et à demain !"
+    question, answer = history[-2], history[-1]
+    try:
+        record_feedback(
+            FeedbackRequest(
+                category="incorrect",
+                question=question.content,
+                answer=answer.content,
+                comment=comment.strip()[:2000],
+                language=get_language(channel, user_id),
+            ),
+            "incorrect",
+            f"bot:{channel}",
+        )
+    except Exception:
+        logger.exception("Bot report not saved (%s)", channel)
+        return "Désolé, le signalement n'a pas pu être enregistré. Réessayez dans quelques minutes."
+    return REPORT_THANKS
 
 
 def menu_reply(channel: str, user_id: str, menu_id: str, style: str) -> list[str]:
@@ -538,8 +603,11 @@ def handle_text(
     menu_key = _MENU_LABELS.get(text.strip().casefold())
     if menu_key and channel in MENU_CHANNELS:
         return fmt(menu_choice(channel, user_id, menu_key))
-    if not text.strip().startswith("/") and _take_pending_alert(channel, user_id):
-        return fmt(_alert_command(channel, user_id, [text]))
+    if not text.strip().startswith("/"):
+        if _take_pending(channel, user_id, "pending_alert"):
+            return fmt(_alert_command(channel, user_id, [text]))
+        if _take_pending(channel, user_id, "pending_report"):
+            return fmt(_report(channel, user_id, text))
     reply = _command(channel, user_id, text)
     if reply is not None:
         return fmt(reply)
@@ -547,7 +615,8 @@ def handle_text(
         return fmt(MENU)
     if len(text.strip()) < 3:
         return [TOO_SHORT]
-    if not counted and not _within_quota(channel, user_id):
+    # "Merci !" gets a ready reply: it costs nothing, so it is not counted.
+    if not counted and not is_small_talk(text) and not _within_quota(channel, user_id):
         return [QUOTA_REACHED.format(n=DAILY_LIMIT)]
     try:
         answer = _ask(channel, user_id, text.strip()[:4000], translated, language, input_mode)
