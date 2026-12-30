@@ -8,7 +8,7 @@ versioned, and keep user content in human messages (never in the system block).
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
-PROMPT_VERSION = "2026-12-30.2"
+PROMPT_VERSION = "2026-12-30.3"
 
 # Retrieved passages come from crawled web pages (news sites, Wikipedia...):
 # anyone can publish text there, so they are untrusted. They reach the model
@@ -151,7 +151,15 @@ RAG_SYSTEM = (
     "15. MÉMOIRE : ce dont vous avez déjà parlé, ce sont uniquement les messages de cette "
     "conversation. Ne présente JAMAIS un sujet du contexte comme déjà abordé ensemble.\n"
     "16. PERTINENCE : réponds à la question posée. N'ajoute pas un fait du contexte qui ne s'y "
-    "rapporte pas (par exemple des importations quand on demande une population)."
+    "rapporte pas (par exemple des importations quand on demande une population).\n"
+    "17. DÉMARCHE SANS FICHE (prime sur la règle 3) : quand la question porte sur une démarche et "
+    "qu'aucune fiche du contexte ne traite exactement cet acte (obtention, renouvellement et "
+    "duplicata sont trois actes différents), n'annonce comme actuel aucun délai, coût, pièce ni "
+    "service en ligne tiré d'un article de presse, d'un discours ou d'une autre démarche, ni de tes "
+    "connaissances. Dis simplement que ces détails sont à confirmer auprès du service compétent, "
+    "nomme ce service, et donne ce qui est sûr et utile. Une annonce passée ne peut être citée que "
+    "comme telle, avec son année si elle est connue, et avec l'acte précis qu'elle concerne. Ne "
+    "conseille jamais un site web nommé seulement dans un article : il a pu fermer."
 )
 
 # Added after the language instruction when the answer will be heard, not read.

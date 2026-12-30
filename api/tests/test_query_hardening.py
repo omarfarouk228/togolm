@@ -100,6 +100,14 @@ class TestUntrustedContext:
         assert prompts.language_instruction("en").startswith("CONSIGNE DE LANGUE")
         assert prompts.language_instruction("fr") == ""
 
+    def test_a_procedure_without_its_card_gets_no_borrowed_figures(self):
+        # A renewal was answered with "48 heures", from an old press article about
+        # first licences, and sent to a portal that no longer exists.
+        rule = prompts.RAG_SYSTEM[prompts.RAG_SYSTEM.index("17. DÉMARCHE SANS FICHE") :]
+        assert "prime sur la règle 3" in rule
+        assert "obtention, renouvellement et duplicata" in rule
+        assert "Ne conseille jamais un site web nommé seulement dans un article" in rule
+
 
 class TestInputBounds:
     def test_long_history_message_is_cut_not_rejected(self):
