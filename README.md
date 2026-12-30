@@ -38,7 +38,7 @@ Togolese public data is scattered across dozens of government portals and absent
 togolm/
 ├── corpus/
 │   ├── scrapers/
-│   │   └── spiders/          # 42 Scrapy spiders, one per source or family of sources
+│   │   └── spiders/          # 48 Scrapy spiders, one per source or family of sources
 │   └── datasets/             # Scraped JSONL files (gitignored)
 ├── rag/
 │   ├── generation/           # LangChain LCEL chains, prompts, LLM config

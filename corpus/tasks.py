@@ -64,8 +64,14 @@ WORKING_SPIDERS = [
     "gouv_platform",  # ministries on the React platform (numerique, diplomatie...)
     "wikipedia_local",  # Éwé and Kabiyè Wikipedias (wording references only)
     "eregulations",  # investirautogo.tg, business procedures step by step
+    "public_bodies",  # ministries and agencies listed on togo.gouv.tg
+    "culture_sites",  # culture, tourism, recipes
+    "open_data",  # public figures, food prices, World Bank, donor projects, communes
+    "theses",  # theses.fr, doctoral theses about Togo
+    "web_sources",  # togo.gouv.tg, Grand Lomé, health and farming magazines, Wikivoyage
     "dnccp",  # dnccp.gouv.tg, public procurement plans, JMP extracts, decrees
-    "journal_officiel",
+    # "journal_officiel": jo.gouv.tg forbids all robots since December 2026
+    # (robots.txt "Disallow: /"). Its documents stay in the corpus.
     "otr",
     "legal_pdf",
     "droit_afrique",  # droit-afrique.com — textes juridiques Togo
@@ -81,6 +87,7 @@ WORKING_SPIDERS = [
     "togoactualite",
     "atop",  # Agence Togolaise de Presse, via its WordPress REST API
     "republiquetogolaise",  # official portal republiquetogolaise.tg
+    "wp_press",  # football, fact-checking, civil society, environment, arts
     # Nouvelles sources — actualités & institutions
     "togo24",
     "anpe",
@@ -105,6 +112,7 @@ NEWS_SPIDERS = [
     "icilome",
     "atop",
     "republiquetogolaise",
+    "wp_press",
     "republicoftogo",
     "letogolais",
     "savoirnews",
