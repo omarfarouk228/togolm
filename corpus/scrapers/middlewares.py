@@ -68,8 +68,14 @@ class SkipKnownUrlsMiddleware:
         source = getattr(spider, "source", "")
         if not self.enabled or not source:
             return
+        # A spider covering several sites lists them in `sources`. Reading only
+        # `source` (a label such as "gouv.tg" there) found no known URL, and
+        # gouv_platform downloaded every PDF of every ministry again each week.
+        sources = getattr(spider, "sources", None)
+        if not isinstance(sources, tuple) or not sources:
+            sources = (source,)
         try:
-            self.known = self._load_known_urls(source)
+            self.known = set().union(*(self._load_known_urls(s) for s in sources))
         except Exception as e:  # DB unreachable: crawl everything, as before
             spider.logger.warning("SkipKnownUrls disabled, could not load URLs: %s", e)
             self.known = set()
@@ -77,7 +83,9 @@ class SkipKnownUrlsMiddleware:
             # Shared with the spider so listing pagination can stop at the
             # first page with nothing new (BaseTogoSpider.should_paginate).
             spider.known_urls = self.known
-        spider.logger.info("SkipKnownUrls: %d known URLs for %s", len(self.known), source)
+        spider.logger.info(
+            "SkipKnownUrls: %d known URLs for %s", len(self.known), ", ".join(sources)
+        )
 
     def spider_closed(self, spider):
         if self.enabled:
@@ -107,7 +115,7 @@ class SkipKnownUrlsMiddleware:
             conn.close()
 
     def process_request(self, request, spider=None):
-        if not self.known or request.url.endswith(".xml"):
+        if not self.known or request.url.endswith(".xml") or request.meta.get("always_fetch"):
             return None
         if normalize_url(request.url) in self.known:
             from scrapy.exceptions import IgnoreRequest

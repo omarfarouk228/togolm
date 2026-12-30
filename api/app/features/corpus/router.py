@@ -41,6 +41,7 @@ CATEGORIES = [
     "agriculture",
     "politics",
     "press",
+    "culture",
     "culinary",
 ]
 

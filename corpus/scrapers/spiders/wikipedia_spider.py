@@ -7,13 +7,17 @@ Extracts clean article text via the extracts API (no HTML parsing needed).
 Covers: history, politics, geography, economy, culture, education, health,
         notable people, institutions, events related to Togo.
 
+The category tree misses people filed under another country (binational
+athletes, writers born abroad): their titles come from Wikidata, where they
+are linked to Togo by citizenship, country or country of origin.
+
 API endpoints used:
   - Category members: /w/api.php?action=query&list=categorymembers
   - Article extracts: /w/api.php?action=query&prop=extracts&exintro=true|false
 """
 
 import json
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 import scrapy
 from scrapers.spiders.base_spider import BaseTogoSpider
@@ -38,6 +42,16 @@ ROOT_CATEGORIES = [
     "Catégorie:Communication au Togo",
 ]
 
+# French articles of every Wikidata item linked to Togo (Q945).
+WIKIDATA_TITLES = "https://query.wikidata.org/sparql?" + urlencode(
+    {
+        "format": "json",
+        "query": "SELECT DISTINCT ?article WHERE { VALUES ?pp {wdt:P27 wdt:P17 wdt:P495} "
+        "?p ?pp wd:Q945. ?article schema:about ?p; "
+        "schema:isPartOf <https://fr.wikipedia.org/> }",
+    }
+)
+
 # Subcategory depth limit
 MAX_DEPTH = 3
 
@@ -56,7 +70,7 @@ class WikipediaSpider(BaseTogoSpider):
 
     # Use start_urls so Scrapy's built-in start() handles URL dispatch
     # Each URL maps to parse() which routes to parse_category
-    start_urls = [
+    start_urls = [WIKIDATA_TITLES] + [
         _api_url(
             action="query",
             list="categorymembers",
@@ -76,8 +90,30 @@ class WikipediaSpider(BaseTogoSpider):
     }
 
     def parse(self, response):
-        """Route start_urls responses to parse_category."""
+        """Route start_urls responses to their parser."""
+        if response.url.startswith("https://query.wikidata.org/"):
+            return self.parse_wikidata_titles(response)
         return self.parse_category(response)
+
+    def parse_wikidata_titles(self, response):
+        for row in json.loads(response.text)["results"]["bindings"]:
+            title = unquote(row["article"]["value"].split("/wiki/", 1)[1]).replace("_", " ")
+            yield self._article_request(title)
+
+    def _article_request(self, title):
+        """Same URL whichever way the title was found, so Scrapy fetches it once."""
+        return scrapy.Request(
+            _api_url(
+                action="query",
+                titles=title,
+                prop="extracts|info",
+                exlimit=1,
+                explaintext=1,  # Plain text, no HTML
+                inprop="url",
+            ),
+            callback=self.parse_article,
+            meta={"title": title},
+        )
 
     def parse_category(self, response):
         """Parse category member list, follow article links and subcategories."""
@@ -103,18 +139,7 @@ class WikipediaSpider(BaseTogoSpider):
                         meta={"depth": depth + 1},
                     )
             elif ns == 0:  # Article
-                yield scrapy.Request(
-                    _api_url(
-                        action="query",
-                        titles=title,
-                        prop="extracts|info",
-                        exlimit=1,
-                        explaintext=1,  # Plain text, no HTML
-                        inprop="url",
-                    ),
-                    callback=self.parse_article,
-                    meta={"title": title},
-                )
+                yield self._article_request(title)
 
         # Pagination (cmcontinue)
         cont = data.get("continue", {}).get("cmcontinue")
