@@ -58,6 +58,7 @@ class TogoLM:
         max_tokens: int | None,
         history: list[dict] | None,
         image: tuple[bytes, str] | None = None,
+        spoken: bool = False,
     ) -> dict:
         body: dict = {"question": question}
         if image is not None:
@@ -71,6 +72,8 @@ class TogoLM:
             body["max_tokens"] = max_tokens
         if history is not None:
             body["history"] = history
+        if spoken:
+            body["spoken"] = True
         return body
 
     def query(
@@ -81,15 +84,17 @@ class TogoLM:
         max_tokens: int | None = None,
         history: list[dict] | None = None,
         image: tuple[bytes, str] | None = None,
+        spoken: bool = False,
     ) -> dict:
         """RAG query, full (non-streamed) response.
 
         `history` is a list of {"role": "user" | "assistant", "content": str},
-        oldest first, for multi-turn conversations (max 20 messages).
+        oldest first, for multi-turn conversations (max 60 messages).
         `image` is (bytes, mime type), e.g. a photo of an official document.
+        `spoken=True` asks for a short answer without formatting, to be read aloud.
         The response may carry a `procedure` card for step-by-step procedures.
         """
-        body = self._query_body(question, category, language, max_tokens, history, image)
+        body = self._query_body(question, category, language, max_tokens, history, image, spoken)
         return self._request("POST", "/query", json=body)
 
     def query_stream(
@@ -99,14 +104,17 @@ class TogoLM:
         language: str | None = None,
         max_tokens: int | None = None,
         history: list[dict] | None = None,
+        image: tuple[bytes, str] | None = None,
+        spoken: bool = False,
     ) -> Iterator[dict]:
         """RAG query streamed via SSE. Yields {"type": ...} events:
-        "thinking" | "chunk" | "sources" | "error".
+        "status" | "thinking" | "chunk" | "sources" | "error". Ignore the types
+        you do not know: new ones may be added.
 
         `history` is a list of {"role": "user" | "assistant", "content": str},
-        oldest first, for multi-turn conversations (max 20 messages).
+        oldest first, for multi-turn conversations (max 60 messages).
         """
-        body = self._query_body(question, category, language, max_tokens, history)
+        body = self._query_body(question, category, language, max_tokens, history, image, spoken)
         with self._client.stream("POST", "/query/stream", json=body) as res:
             if res.is_error:
                 raise TogoLMError(
@@ -194,13 +202,50 @@ class TogoLM:
             raise TogoLMError(f"TogoLM API error: {res.status_code}", res.status_code, res.text)
         return res.content
 
-    def transcribe(self, audio: bytes, mime_type: str = "audio/mpeg", language: str = "fr") -> dict:
-        """Transcribe a short voice recording (fr, ee, kbp)."""
+    def transcribe(
+        self,
+        audio: bytes,
+        mime_type: str = "audio/mpeg",
+        language: str = "fr",
+        translate: bool = True,
+    ) -> dict:
+        """Transcribe a short voice recording (fr, en, ee, kbp).
+
+        `translate=False` skips the French translation: the text comes sooner.
+        """
         body = {
             "audio": {"mime_type": mime_type, "data": base64.b64encode(audio).decode()},
             "language": language,
+            "translate": translate,
         }
         return self._request("POST", "/transcribe", json=body)
+
+    def feedback(
+        self,
+        category: str,
+        question: str,
+        answer: str,
+        comment: str | None = None,
+        sources: list[dict] | None = None,
+        language: str | None = None,
+    ) -> dict:
+        """Report a wrong answer to the TogoLM team.
+
+        `category` is "incorrect", "broken_source", "harmful" or "other".
+        """
+        body = {
+            "category": category,
+            "question": question,
+            "answer": answer,
+            "comment": comment,
+            "sources": sources,
+            "language": language,
+        }
+        return self._request("POST", "/feedback", json=_drop_none(body))
+
+    def preview(self, url: str) -> dict:
+        """Title, description and favicon of a page cited as a source."""
+        return self._request("GET", "/documents/preview", params={"url": url})
 
     def create_alert(self, email: str, query: str, category: str | None = None) -> dict:
         """Get the new public documents on a topic every morning by e-mail.

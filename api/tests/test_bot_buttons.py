@@ -295,3 +295,26 @@ def test_photo_answer_is_text_when_the_model_replies_in_blocks(monkeypatch):
         assert chains.answer_from_image("image/png", "QUJD", "?") == "Payez 45 000 FCFA."
         answer = chains.build_answer_with_image("?", [], "image/png", "QUJD")
     assert answer == "Payez 45 000 FCFA."
+
+
+def test_admin_filters_reports_by_channel_and_remark(fake_redis):  # noqa: F811
+    from api.app.features.admin import service
+
+    _reports()
+    record = {"question": "Q ?", "answer": "R.", "language": "fr"}
+    core._record_report("telegram", record, None)
+    core._record_report("whatsapp", record, "Mauvais prix")
+    conn = get_conn()
+    try:
+
+        def found(**filters):
+            items = service.list_feedback(conn, 1, 100, **filters).items
+            return {i.api_key_prefix for i in items if (i.api_key_prefix or "").startswith("bot:")}
+
+        assert found() == {"bot:telegram", "bot:whatsapp"}
+        assert found(channel="telegram") == {"bot:telegram"}
+        assert found(commented=True) == {"bot:whatsapp"}
+        assert found(channel="web") == found(channel="api") == set()
+    finally:
+        conn.close()
+        _reports()
