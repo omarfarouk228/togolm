@@ -13,7 +13,6 @@ import json
 import logging
 import os
 import queue
-import re
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator
@@ -79,58 +78,6 @@ def _display_sources(sources: list[dict]) -> list[dict]:
     return shown
 
 
-def _title_stems(text: str) -> set[str]:
-    """Word stems used to match a procedure title against a question."""
-    from rag.retrieval.enrichment import normalize_query
-
-    # Six-letter prefixes make "renouveler" meet "renouvellement"; short words
-    # (de, du, la, en, ...) carry no meaning here.
-    return {w[:6] for w in re.findall(r"[a-z0-9]+", normalize_query(text)) if len(w) >= 4}
-
-
-# Stems of words every procedure question or title can carry ("quels documents
-# faut-il pour...", "Demande de..."): sharing only these says nothing about
-# which procedure is meant.
-_GENERIC_STEMS = {
-    "quel",
-    "quels",
-    "quell",
-    "pour",
-    "faut",
-    "comme",
-    "combie",
-    "docume",
-    "pieces",
-    "piece",
-    "demand",
-    "dossie",
-    "obteni",
-    "obtien",
-    "obtent",
-    "avoir",
-    "faire",
-    "quoi",
-    "sont",
-    "dois",
-    "doit",
-    "besoi",
-    "fourni",
-    "etape",
-    "etapes",
-    "procad",
-    "proced",
-    "delai",
-    "cout",
-    "coute",
-    "prix",
-    "togo",
-    "togola",
-    "mon",
-    "notre",
-    "votre",
-}
-
-
 def _procedure_for(sources: list[dict], question: str = "") -> dict | None:
     """Card of the displayed procedure source that best matches the question.
 
@@ -146,7 +93,7 @@ def _procedure_for(sources: list[dict], question: str = "") -> dict | None:
     from urllib.parse import urlparse
 
     from api.app.features.procedures.router import card_for_url
-    from rag.procedures import PROCEDURE_SOURCES
+    from rag.procedures import PROCEDURE_SOURCES, title_matches, title_stems
 
     candidates = [
         s
@@ -155,9 +102,9 @@ def _procedure_for(sources: list[dict], question: str = "") -> dict | None:
     ]
     if not candidates:
         return None
-    words = _title_stems(question)
-    best = max(candidates, key=lambda s: len(words & _title_stems(s.get("title") or "")))
-    if question and not (words & _title_stems(best.get("title") or "")) - _GENERIC_STEMS:
+    words = title_stems(question)
+    best = max(candidates, key=lambda s: len(words & title_stems(s.get("title") or "")))
+    if question and not title_matches(question, best.get("title") or ""):
         return None
     try:
         return card_for_url(best["url"])

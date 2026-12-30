@@ -46,7 +46,7 @@ from rag.generation.prompts import (
     TRANSLATE_TO_FRENCH_PROMPT,
     language_instruction,
 )
-from rag.procedures import PROCEDURE_SOURCES
+from rag.procedures import PROCEDURE_SOURCES, title_matches
 from rag.small_talk import ready_reply
 
 History = list[Any]
@@ -215,18 +215,23 @@ def _without_other_acts_figures(chunks: list[Any], question: str) -> list[Any]:
         return chunks
     return [
         c
-        if any(act.search(f"{c.title} {c.content}") for act in acts)
+        if _is_card(c) or any(act.search(f"{c.title} {c.content}") for act in acts)
         else replace(c, content=_PRICE_OR_DELAY_SENTENCE_RE.sub("", c.content))
         for c in chunks
     ]
 
 
+def _is_card(chunk: Any) -> bool:
+    return str(chunk.source).removeprefix("www.") in PROCEDURE_SOURCES
+
+
 def _context_section(chunks: list[Any], question: str = "") -> str:
-    """The framed passages, then a reminder when no official card is among them.
+    """The framed passages, then a reminder when no official card among them is
+    about the question (a post-box renewal is no card for a licence renewal).
 
     Said here, next to the question: as a system rule, the model kept applying
     delays and prices from the press to another procedure (2026-12-30)."""
-    if not chunks or any(str(c.source).removeprefix("www.") in PROCEDURE_SOURCES for c in chunks):
+    if not chunks or any(_is_card(c) and title_matches(question, str(c.title)) for c in chunks):
         return _format_context(chunks)
     context = _format_context(_without_other_acts_figures(chunks, question))
     return f"{context}\n\n{NO_PROCEDURE_CARD_NOTE}"
