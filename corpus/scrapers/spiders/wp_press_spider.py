@@ -6,8 +6,8 @@ Crawled daily with the news spiders: with SKIP_KNOWN_URLS only the newest 100
 posts of each site are read. The first run reads the whole archives
 (-s SKIP_KNOWN_URLS=0 -s CLOSESPIDER_TIMEOUT=0).
 
-The four largest sites are read from January 2025 on: their full archives
-(31,000 articles) would add about 260,000 chunks, a third of the whole index,
+The five largest sites are read from January 2025 on: their full archives
+(33,000 articles) would add about 280,000 chunks, a third of the whole index,
 on a server short of memory. Remove RECENT to load them.
 """
 
@@ -38,7 +38,8 @@ class WpPressSpider(WordPressPlatformSpider):
         **WordPressPlatformSpider.custom_settings,
         # togopresse.tg asks for 30 s between requests (robots.txt Crawl-delay).
         "DOWNLOAD_SLOTS": {
-            "togopresse.tg": {"concurrency": 1, "delay": 30, "randomize_delay": False}
+            "togopresse.tg": {"concurrency": 1, "delay": 30, "randomize_delay": False},
+            "fr.globalvoices.org": {"concurrency": 1, "delay": 10, "randomize_delay": False},
         },
     }
 
@@ -97,5 +98,22 @@ class WpPressSpider(WordPressPlatformSpider):
                 "religion": "religion",
             },
             posts_filter=RECENT,
+        ),
+        # Independent daily with a critical line, next to the official sources.
+        _site("https://libertetogo.tg", "libertetogo.tg", posts_filter=RECENT),
+        # Culture, remembrance, initiatives and sport sections only.
+        _site(
+            "https://togoscoop.tg",
+            "togoscoop.tg",
+            {"culture": "culture", "devoir-de-memoire": "histoire", "sports": "sport"},
+            posts_filter="categories=18,19,24,31",
+            default_subcategory="societe",
+        ),
+        # CC BY features about Togo.
+        _site(
+            "https://fr.globalvoices.org",
+            "fr.globalvoices.org",
+            posts_filter="categories=29",
+            default_subcategory="societe",
         ),
     ]

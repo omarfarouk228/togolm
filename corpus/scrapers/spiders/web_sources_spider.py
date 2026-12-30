@@ -7,6 +7,10 @@ Togolese sites without a WordPress API, one small reader each:
   sante-education.tg  health magazine, its news page only: the other sections
                       recommend plant remedies for asthma, hypertension...
   agridigitale.net    agriculture daily, full articles in its RSS feed
+  togobreakingnews.info  its diaspora and culture sections
+  togo.un.org         stories and press releases of the UN in Togo
+  ansat.tg            food security agency (cereal purchases and stocks)
+  aeroportdelome.com  airport services and news, never the live flight pages
   fr.wikivoyage.org   the ~20 travel pages about Togo
 
 Incremental: known articles are not downloaded again and listings stop at the
@@ -29,6 +33,51 @@ SITES = {
     "sante-education.tg": ("health", "actualite"),
     "agridigitale.net": ("agriculture", "actualite"),
     "fr.wikivoyage.org": ("culture", "tourisme"),
+    "togobreakingnews.info": ("press", "societe"),
+    "togo.un.org": ("administrative", "cooperation"),
+    "ansat.tg": ("agriculture", "actualite"),
+    "aeroportdelome.com": ("administrative", "transport"),
+}
+
+# Plain listing + article sites: entry pages, article links, article body,
+# next listing page and, for a section, its own subcategory.
+LISTINGS = {
+    "togobreakingnews.info": {
+        "start": {
+            "https://togobreakingnews.info/category/diaspora/": "diaspora",
+            "https://togobreakingnews.info/category/culture/": "culture",
+        },
+        "links": "h2.entry-title a::attr(href)",
+        "match": r"^https://togobreakingnews\.info/[^/]+/$",
+        "body": ".entry-content",
+        "next": True,
+    },
+    "togo.un.org": {
+        "start": {
+            "https://togo.un.org/fr/stories": None,
+            "https://togo.un.org/fr/press-centre/press-releases": None,
+        },
+        "links": "a::attr(href)",
+        "match": r"/fr/\d+-",
+        "body": "main article, main",
+    },
+    "ansat.tg": {
+        "start": {
+            "https://ansat.tg/actualites": None,
+            "https://ansat.tg/communiques": None,
+            "https://ansat.tg/presentation": None,
+        },
+        "links": "a::attr(href)",
+        "match": r"^https://ansat\.tg/(actualites/.+|missions|organisation|nos-activites"
+        r"|presentation|textes-de-reference)$",
+        "body": ".prose",
+    },
+    "aeroportdelome.com": {
+        "start": {"https://aeroportdelome.com/actualites": None},
+        "links": "a::attr(href)",
+        "match": r"/(actualite/.+|services(/.+)?|escale|la-salt|aige|securit%C3%A9)$",
+        "body": "main, [role=main], .region-content",
+    },
 }
 
 
@@ -66,6 +115,55 @@ class WebSourcesSpider(BaseTogoSpider):
             if site in self.only:
                 # The portal is a document and an entry page: always fetched.
                 yield scrapy.Request(url, callback=callback, meta={"always_fetch": True})
+
+        for site, config in LISTINGS.items():
+            if site in self.only:
+                for url, section in config["start"].items():
+                    yield scrapy.Request(
+                        url,
+                        callback=self.parse_listing,
+                        cb_kwargs={"site": site, "section": section},
+                        meta={"always_fetch": True},
+                    )
+
+    # ── Plain listing + article sites ────────────────────────────────────────
+
+    def parse_listing(self, response, site, section, page=1):
+        config = LISTINGS[site]
+        urls = {response.urljoin(h) for h in response.css(config["links"]).getall()}
+        urls = {u for u in urls if re.search(config["match"], u)}
+        for url in sorted(urls):
+            yield scrapy.Request(
+                url,
+                callback=self.parse_listed_article,
+                cb_kwargs={"site": site, "section": section},
+                priority=10,
+            )
+        following = response.css(f"a[href$='/page/{page + 1}/']::attr(href)").get()
+        if config.get("next") and following and self.should_paginate(urls):
+            yield response.follow(
+                following,
+                callback=self.parse_listing,
+                cb_kwargs={"site": site, "section": section, "page": page + 1},
+            )
+
+    def parse_listed_article(self, response, site, section):
+        title = " ".join(response.css("h1 ::text").getall()) or response.css("title::text").get("")
+        body = next(
+            (b for s in LISTINGS[site]["body"].split(", ") if (b := response.css(s).get())), ""
+        )
+        doc = self._document(
+            response,
+            site,
+            " ".join(title.split()),
+            self.html_to_text(body),
+            # togo.un.org prints the date in the first lines of the body only.
+            published_at=self.extract_published_at(response, "article time", ".date", ".meta")
+            or parse_date(self.html_to_text(body)[:400]),
+        )
+        if doc:
+            doc["subcategory"] = section or doc["subcategory"]
+            yield doc
 
     def _document(self, response, site, title, text, **kwargs):
         text = " ".join(text.split())

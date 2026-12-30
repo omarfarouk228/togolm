@@ -46,4 +46,8 @@ class PublicBodiesSpider(WordPressPlatformSpider):
             types={"document": "document", "publication": "document"},
         ),
         _classic("https://ancy.gouv.tg", "ancy.gouv.tg", "administrative"),  # cybersecurity
+        # Reconciliation and reparations for political violence.
+        _classic("https://hcrrun-tg.org", "hcrrun-tg.org", "politics"),
+        _classic("https://itra.tg", "itra.tg", "agriculture"),  # agronomic research
+        _classic("https://icat.tg", "icat.tg", "agriculture"),  # farming advice
     ]

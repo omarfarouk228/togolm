@@ -55,7 +55,7 @@ Trois dépôts privés :
 
 ### 1.1 Spiders
 
-46 spiders Scrapy dans `corpus/scrapers/spiders/`, plus `base_spider.py` (classe commune) et `wp_platform.py` (aide pour les sites WordPress). Certains couvrent une famille de sites : `gouv_ministry` (les ministères en `*.gouv.tg`), `gouv_platform`, `public_bodies` (ministères et agences repérés sur togo.gouv.tg), `culture_sites`, `wp_press` (presse spécialisée), `web_sources`, `international`, `beta_sources`. Le corpus couvre 60 sources (instantané du 2026-12-21 : 114 526 documents, 762 218 extraits indexés ; chiffres en direct : `GET /v1/stats`).
+48 spiders Scrapy dans `corpus/scrapers/spiders/`, plus `base_spider.py` (classe commune) et `wp_platform.py` (aide pour les sites WordPress). Certains couvrent une famille de sites : `gouv_ministry` (les ministères en `*.gouv.tg`), `gouv_platform`, `public_bodies` (ministères et agences repérés sur togo.gouv.tg), `culture_sites`, `wp_press` (presse spécialisée), `web_sources`, `open_data` (Wikidata, prix du PAM, Banque mondiale, projets des bailleurs, communes), `theses`, `international`, `beta_sources`. Le corpus couvre 60 sources (instantané du 2026-12-21 : 114 526 documents, 762 218 extraits indexés ; chiffres en direct : `GET /v1/stats`).
 
 Familles de sources :
 

@@ -66,6 +66,8 @@ WORKING_SPIDERS = [
     "eregulations",  # investirautogo.tg, business procedures step by step
     "public_bodies",  # ministries and agencies listed on togo.gouv.tg
     "culture_sites",  # culture, tourism, recipes
+    "open_data",  # public figures, food prices, World Bank, donor projects, communes
+    "theses",  # theses.fr, doctoral theses about Togo
     "web_sources",  # togo.gouv.tg, Grand Lomé, health and farming magazines, Wikivoyage
     "dnccp",  # dnccp.gouv.tg, public procurement plans, JMP extracts, decrees
     # "journal_officiel": jo.gouv.tg forbids all robots since December 2026
