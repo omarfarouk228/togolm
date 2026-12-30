@@ -151,15 +151,25 @@ RAG_SYSTEM = (
     "15. MÉMOIRE : ce dont vous avez déjà parlé, ce sont uniquement les messages de cette "
     "conversation. Ne présente JAMAIS un sujet du contexte comme déjà abordé ensemble.\n"
     "16. PERTINENCE : réponds à la question posée. N'ajoute pas un fait du contexte qui ne s'y "
-    "rapporte pas (par exemple des importations quand on demande une population).\n"
-    "17. DÉMARCHE SANS FICHE (prime sur la règle 3) : quand la question porte sur une démarche et "
-    "qu'aucune fiche du contexte ne traite exactement cet acte (obtention, renouvellement et "
-    "duplicata sont trois actes différents), n'annonce comme actuel aucun délai, coût, pièce ni "
-    "service en ligne tiré d'un article de presse, d'un discours ou d'une autre démarche, ni de tes "
-    "connaissances. Dis simplement que ces détails sont à confirmer auprès du service compétent, "
-    "nomme ce service, et donne ce qui est sûr et utile. Une annonce passée ne peut être citée que "
-    "comme telle, avec son année si elle est connue, et avec l'acte précis qu'elle concerne. Ne "
-    "conseille jamais un site web nommé seulement dans un article : il a pu fermer."
+    "rapporte pas (par exemple des importations quand on demande une population)."
+)
+
+# Added right after the passages when none of them is an official procedure card.
+NO_PROCEDURE_CARD_NOTE = (
+    "RAPPEL (prime sur les règles 3 et 5) : aucune fiche officielle de démarche ne figure dans ce "
+    "contexte. Si la question ne demande pas comment accomplir une démarche administrative, son "
+    "coût ou son délai, ignore ce rappel. Sinon :\n"
+    "- Obtention, renouvellement, duplicata et immatriculation sont des démarches différentes. Un "
+    "délai, un coût, une pièce, un moyen de paiement ou un service en ligne ne peut être cité que "
+    "si le contexte le donne pour la démarche EXACTE de la question. Sinon n'en parle pas du tout : "
+    "ni « à titre indicatif » ou « à titre d'information », ni comme délai général du service, ni "
+    "comme objectif, ni pour comparer. Exemple : on demande le délai d'un renouvellement et le "
+    "contexte ne donne que celui d'une première obtention : ne cite pas ce chiffre.\n"
+    "- S'il est donné pour cette démarche exacte par un article de presse, présente-le comme une "
+    "annonce de l'époque, à confirmer. Une page officielle peut être citée telle quelle.\n"
+    "- Ne complète pas avec des pièces ou des montants de mémoire.\n"
+    "- Commence par nommer le service compétent et dis en une phrase ce qui reste à confirmer "
+    "auprès de lui. Ajoute seulement ce qui répond à la question. Réponse courte."
 )
 
 # Added after the language instruction when the answer will be heard, not read.

@@ -100,13 +100,37 @@ class TestUntrustedContext:
         assert prompts.language_instruction("en").startswith("CONSIGNE DE LANGUE")
         assert prompts.language_instruction("fr") == ""
 
-    def test_a_procedure_without_its_card_gets_no_borrowed_figures(self):
-        # A renewal was answered with "48 heures", from an old press article about
-        # first licences, and sent to a portal that no longer exists.
-        rule = prompts.RAG_SYSTEM[prompts.RAG_SYSTEM.index("17. DÉMARCHE SANS FICHE") :]
-        assert "prime sur la règle 3" in rule
-        assert "obtention, renouvellement et duplicata" in rule
-        assert "Ne conseille jamais un site web nommé seulement dans un article" in rule
+
+class TestProcedureWithoutCard:
+    # A licence renewal was answered with "48 heures", from an old press article
+    # about first licences, and sent to a portal that no longer exists.
+    def test_the_reminder_follows_the_passages_only_without_an_official_card(self):
+        press = _chunk("En 48h, tout citoyen peut obtenir son permis.", source="togofirst.com")
+        card = _chunk("Coût : 30 000 F CFA", source="service-public.gouv.tg")
+        section = chains._context_section([press])
+        assert section.index(prompts.CONTEXT_CLOSE) < section.index("RAPPEL")
+        assert "RAPPEL" not in chains._context_section([press, card])
+        assert chains._context_section([]) == chains._format_context([])
+
+    def test_a_closed_site_named_by_an_article_is_not_shown_to_the_model(self):
+        text = "Les frais baissent. Le site www.mit-dgt-dtrf.tg a été mis en place. Le tarif suit."
+        context = chains._format_context([_chunk(text)])
+        assert "mit-dgt-dtrf" not in context and "a été mis en place" not in context
+        assert "Les frais baissent." in context and "Le tarif suit." in context
+
+    def test_a_renewal_does_not_get_the_figures_of_another_procedure(self):
+        text = (
+            "Les procédures changent. En 48h, chacun peut obtenir son permis. Coût : 10 000 FCFA."
+        )
+        question = "Quel délai pour renouveler mon permis de conduire ?"
+        section = chains._context_section([_chunk(text)], question)
+        assert "48h" not in section and "10 000" not in section
+        assert "Les procédures changent." in section
+        # Kept when the passage is about that act, or when the question is another one.
+        renewal = _chunk("Le renouvellement du permis coûte 15 000 FCFA.")
+        assert "15 000 FCFA" in chains._context_section([renewal], question)
+        for other in ("Combien coûte un permis ?", "Le renouvellement du parlement, quand ?"):
+            assert "10 000 FCFA" in chains._context_section([_chunk(text)], other)
 
 
 class TestInputBounds:
