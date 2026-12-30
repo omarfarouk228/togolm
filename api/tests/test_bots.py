@@ -544,3 +544,67 @@ def test_whatsapp_list_reply_message_is_routed_to_the_menu(fake_redis):
         whatsapp.process_message(message)
     replies = send.call_args.args[1]
     assert "français" in replies[0]
+
+
+# ── Reporting an error ───────────────────────────────────────────────────────
+
+
+def test_error_report_reaches_the_admin_with_the_last_answer(fake_redis):
+    from db import get_conn
+
+    core._remember("whatsapp", "228901", "Prix du passeport ?", "Il coûte 10 000 FCFA.")
+    prompt = core.menu_reply("whatsapp", "228901", "menu:erreur", "whatsapp")
+    assert "faux" in prompt[0]
+    with patch.object(core, "_ask") as ask:
+        reply = core.handle_text("whatsapp", "228901", "C'est 30 000 FCFA", "whatsapp")
+    ask.assert_not_called()
+    assert reply == [core.REPORT_THANKS]
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM response_feedback WHERE api_key_prefix = 'bot:whatsapp' "
+                "RETURNING category, comment, question, answer"
+            )
+            rows = cur.fetchall()
+        conn.commit()
+    finally:
+        conn.close()
+    assert rows == [
+        ("incorrect", "C'est 30 000 FCFA", "Prix du passeport ?", "Il coûte 10 000 FCFA.")
+    ]
+    # Once only: the next message is a question again.
+    assert not core._take_pending("whatsapp", "228901", "pending_report")
+
+
+def test_error_report_needs_a_previous_answer(fake_redis):
+    assert core.handle_text("telegram", "77", "/erreur", "html") == [
+        core.to_telegram_html(core.REPORT_NOTHING)
+    ]
+
+
+def test_asking_for_an_alert_cancels_a_pending_report(fake_redis):
+    core._remember("telegram", "78", "Question ?", "Réponse.")
+    core.menu_choice("telegram", "78", "erreur")
+    core.menu_choice("telegram", "78", "alerte")
+    assert not core._take_pending("telegram", "78", "pending_report")
+    assert core._take_pending("telegram", "78", "pending_alert")
+
+
+def test_small_talk_is_not_counted(fake_redis):
+    with patch.object(core, "_ask", return_value=core.Answer("Avec plaisir !", [])):
+        core.handle_text("telegram", "79", "Merci beaucoup !", "html")
+    assert core._quota_key("telegram", "79") not in fake_redis.kv
+
+
+def test_menu_respects_the_whatsapp_limits():
+    rows = [row for _, entries in core.MENU_SECTIONS for row in entries]
+    assert len(rows) <= 10
+    assert all(len(label) <= 24 and len(text) <= 72 for _, label, text in rows)
+
+
+def test_telegram_keeps_showing_typing_and_survives_a_failure():
+    with patch.object(telegram, "_call", side_effect=RuntimeError("reset")) as call:
+        with telegram.showing(5, "typing"):
+            pass
+    assert call.call_count <= 1

@@ -48,7 +48,9 @@ PROMPT = (
     '{{"langue": "<code de la langue réellement parlée : fr, ee, kbp, en ou autre>", '
     '"transcription": "<texte exact dans la langue parlée>"{translation}}}.'
 )
-TRANSLATION_FIELD = ', "francais": "<traduction française fidèle>"'
+TRANSLATION_FIELD = (
+    ', "francais": "<traduction française fidèle, vide si tout est déjà en français>"'
+)
 
 
 # A stalled call must not hold the request open forever.
@@ -117,6 +119,14 @@ def transcribe_audio(mime_type: str, data_b64: str, language: str, translate: bo
             started = time.monotonic()
             response = client.models.generate_content(model=model, contents=contents, config=config)
             result = parse_transcription(response.text or "")
+            # The language asked for is only a default: someone may speak Éwé
+            # to it, which the light model is not trusted with.
+            if model != models[-1] and model not in _models("ee"):
+                if result["spoken_language"] not in EASY_LANGUAGES:
+                    logger.info("%s heard %r: asking again", model, result["spoken_language"])
+                    continue
+            if translate and result["spoken_language"] == "fr" and not result["translation_fr"]:
+                result["translation_fr"] = result["text"]
             logger.info("Transcribed by %s in %.1f s", model, time.monotonic() - started)
             return result
         except Exception as e:  # try the next model

@@ -60,6 +60,12 @@ def submit_feedback(
     else:
         prefix = None
 
+    feedback_id = record_feedback(body, category, prefix)
+    return FeedbackResponse(id=feedback_id, message="Feedback recorded")
+
+
+def record_feedback(body: FeedbackRequest, category: str, prefix: str | None) -> str:
+    """Store a report. Also called by the bots (prefix "bot:<channel>")."""
     sources_json = [s.model_dump() for s in body.sources] if body.sources else None
 
     conn = get_conn()
@@ -87,4 +93,4 @@ def submit_feedback(
     finally:
         conn.close()
 
-    return FeedbackResponse(id=str(feedback_id), message="Feedback recorded")
+    return str(feedback_id)
