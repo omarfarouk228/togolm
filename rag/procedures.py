@@ -161,3 +161,70 @@ def procedure_card(doc_id: str, title: str, url: str, source: str, text: str) ->
     if not (fields.get("steps") or fields.get("documents") or fields.get("cost")):
         return None
     return {"id": doc_id, "title": title, "url": url, "source": source, **fields}
+
+
+def load_card(url: str) -> dict | None:
+    """The whole card of a procedure document, or None (unknown, or no database)."""
+    from db import get_conn
+
+    try:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id::text, title, url, source, clean_content FROM documents "
+                    "WHERE status = 'active' AND source = ANY(%s) AND url = %s LIMIT 1",
+                    [list(PROCEDURE_SOURCES), url],
+                )
+                row = cur.fetchone()
+        finally:
+            conn.close()
+        return procedure_card(*row) if row else None
+    except Exception:
+        return None
+
+
+# How each field is named to the model, the figures people act on first.
+_CARD_LABELS = {
+    "cost": "Coût",
+    "duration": "Délai",
+    "documents": "Pièces à fournir",
+    "steps": "Étapes",
+    "conditions": "Conditions",
+    "who": "Personnes concernées",
+    "office": "Où aller",
+    "validity": "Validité",
+    "summary": "Description",
+}
+
+
+def card_text(card: dict) -> str:
+    """A card as labelled lines, missing figures said to be missing."""
+    lines = []
+    for field, label in _CARD_LABELS.items():
+        value = card.get(field)
+        if isinstance(value, list):
+            value = " ; ".join(value)
+        if value:
+            lines.append(f"{label} : {value}")
+        elif field in ("cost", "duration"):
+            lines.append(f"{label} : non indiqué par la fiche")
+    return "\n".join(lines)
+
+
+_AMOUNT_RE = re.compile(r"\d[\d .\u00a0\u202f]*\s?(?:F\b|FCFA|CFA|francs)", re.IGNORECASE)
+_FREE_RE = re.compile(r"gratuit|sans frais|aucun frais", re.IGNORECASE)
+
+
+def gives_amount(card: dict) -> bool:
+    """Whether the card states a price, in its cost or anywhere else."""
+    cost = str(card.get("cost") or "")
+    return bool(
+        re.search(r"\d", cost) or _FREE_RE.search(cost) or _AMOUNT_RE.search(card_text(card))
+    )
+
+
+def gives_delay(card: dict) -> bool:
+    return bool(
+        re.search(r"\d|imm[ée]diat|instantan|s[ée]ance tenante", card.get("duration") or "")
+    )

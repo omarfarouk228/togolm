@@ -8,7 +8,7 @@ versioned, and keep user content in human messages (never in the system block).
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
-PROMPT_VERSION = "2026-12-30.4"
+PROMPT_VERSION = "2026-12-30.5"
 
 # Retrieved passages come from crawled web pages (news sites, Wikipedia...):
 # anyone can publish text there, so they are untrusted. They reach the model
@@ -170,6 +170,24 @@ NO_PROCEDURE_CARD_NOTE = (
     "- Ne complète pas avec des pièces ou des montants de mémoire.\n"
     "- Commence par nommer le service compétent et dis en une phrase ce qui reste à confirmer "
     "auprès de lui. Ajoute seulement ce qui répond à la question. Réponse courte."
+)
+
+# Added right after the passages when official cards about the question come first.
+PROCEDURE_CARD_NOTE = (
+    "RAPPEL (prime sur les règles 3 et 5) : si la question porte sur la démarche des fiches "
+    "officielles complètes placées en tête du contexte, tes montants, délais et pièces viennent "
+    "uniquement d'elles, sans rien ajouter de mémoire, même avec « généralement ». Si leur titre "
+    "désigne une autre démarche que celle demandée (une réintégration n'est pas un certificat), ne "
+    "donne pas leurs chiffres pour la démarche demandée : dis que ses pièces, son coût et son délai "
+    "sont à confirmer, et auprès de quel service."
+)
+NO_AMOUNT_NOTE = (
+    "\nCes fiches ne donnent AUCUN montant : n'en écris aucun, même approximatif. Dis ce qu'elles "
+    "indiquent (par exemple de quoi dépend le tarif) et auprès de qui le demander."
+)
+NO_DELAY_NOTE = (
+    "\nCes fiches ne donnent AUCUN délai chiffré : n'en écris aucun, même approximatif. Si on te le "
+    "demande, dis qu'il est à confirmer auprès du service."
 )
 
 # Added after the language instruction when the answer will be heard, not read.
