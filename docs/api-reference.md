@@ -58,7 +58,7 @@ Query the Togolese corpus via RAG.
 }
 ```
 
-Optional fields: `spoken` (`true`: 2 to 4 plain sentences, to be read aloud), `language` (`fr`, `en`, `ee` for Éwé, `kbp` for Kabiyè; default `fr`), `max_tokens` (50 to 4096), `history` (up to 60 earlier `{role, content}` messages, for follow-up questions) and `image` (`{data, mime_type}`, base64, to ask about a photo or a scanned document).
+Optional fields: `spoken` (`true`: 2 to 4 plain sentences, to be read aloud; text questions only), `language` (`fr`, `en`, `ee` for Éwé, `kbp` for Kabiyè; default `fr`), `max_tokens` (50 to 4096), `history` (up to 60 earlier `{role, content}` messages, for follow-up questions) and `image` (`{data, mime_type}`, base64, to ask about a photo or a scanned document).
 
 `category` is optional. It restricts retrieval to documents whose category **or** subcategory matches: news articles are stored as `press` with their topic (`health`, `economy`...) as subcategory, so `"category": "health"` also returns health news. Use a value listed by `GET /v1/categories`.
 

@@ -67,7 +67,7 @@ class QueryRequest(BaseModel):
     history: list[HistoryMessage] = Field(default_factory=list, max_length=MAX_HISTORY_MESSAGES)
     image: ImageAttachment | None = None
     spoken: bool = Field(
-        False, description="Streaming only: a short answer without formatting, to be read aloud"
+        False, description="A short answer without formatting, to be read aloud (text questions)"
     )
 
     @field_validator("language")

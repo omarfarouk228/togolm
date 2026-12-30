@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
@@ -431,6 +432,7 @@ def _run_text_query(request: QueryRequest):
         category=request.category,
         language=request.language,
         history=request.history,
+        answer_builder=partial(generation.build_answer, spoken=True) if request.spoken else None,
     )
     if not result.is_off_topic:
         queue_live_answer(request.language, request.question, question, result.answer)
