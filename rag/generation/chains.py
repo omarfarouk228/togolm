@@ -236,6 +236,7 @@ def build_answer(
     history: History | None = None,
     max_output_tokens: int = 2048,
     language: str = "fr",
+    spoken: bool = False,
 ) -> str:
     """Assemble an answer from retrieved chunks (graph answer_builder).
 
@@ -245,7 +246,9 @@ def build_answer(
     """
     if llm_available():
         try:
-            answer = _generate_answer(question, chunks, history or [], max_output_tokens, language)
+            answer = _generate_answer(
+                question, chunks, history or [], max_output_tokens, language, spoken
+            )
             generation_health.record_success()
             return answer
         except Exception as e:
@@ -261,6 +264,7 @@ def _generate_answer(
     history: History,
     max_output_tokens: int = 2048,
     language: str = "fr",
+    spoken: bool = False,
 ) -> str:
     chain = (
         RAG_ANSWER_PROMPT
@@ -272,7 +276,8 @@ def _generate_answer(
             "context": _format_context(chunks),
             "question": question,
             "history": _history_messages(history, limit=10, truncate=400),
-            "language_instruction": _language_section(language, question),
+            "language_instruction": _language_section(language, question)
+            + (SPOKEN_ANSWER if spoken else ""),
         }
     )
 
