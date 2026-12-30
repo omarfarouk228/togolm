@@ -84,6 +84,24 @@ mp3 = client.speech(answer, language="ee")  # Ewe and Kabiye voices skip digits
 open("reponse.mp3", "wb").write(mp3)
 ```
 
+### Voice conversation
+
+A spoken question counts as one query: `transcribe` and `speech` have their own allowance.
+
+```python
+text = client.transcribe(audio, "audio/webm", translate=False)["text"]
+answer = client.query(text, history=history, spoken=True)["answer"]  # 2 to 4 plain sentences
+mp3 = client.speech(answer)
+```
+
+### Photo of a document
+
+```python
+with open("avis.jpg", "rb") as photo:
+    image = (photo.read(), "image/jpeg")
+client.query("Que dois-je payer, et avant quand ?", image=image)
+```
+
 ### Timeout
 
 Answers can take 10 to 30 s; the default timeout is 120 s: `TogoLM(timeout=60)` to change it.
@@ -101,8 +119,8 @@ with TogoLM(api_key="your_api_key") as client:
 
 | Method | Description |
 |--------|-------------|
-| `query(question, category=None, language=None, max_tokens=None, history=None, image=None)` | RAG query, full response (`image` = `(bytes, mime_type)`; may include a `procedure` card) |
-| `query_stream(question, category=None, language=None, max_tokens=None, history=None)` | RAG query, SSE stream (generator) |
+| `query(question, category=None, language=None, max_tokens=None, history=None, image=None, spoken=False)` | RAG query, full response (`image` = `(bytes, mime_type)`; may include a `procedure` card) |
+| `query_stream(...)`, same arguments as `query` | RAG query, SSE stream (generator) |
 | `embed(text)` | Generate an embedding vector |
 | `search(q, category=None, source=None, limit=None)` | Full-text search over the corpus |
 | `categories()` | List available corpus categories |
@@ -112,7 +130,9 @@ with TogoLM(api_key="your_api_key") as client:
 | `recent_documents(limit=None)` | Most recently added documents |
 | `procedures(q=None, limit=None, offset=None)` / `procedure(id)` | Step-by-step administrative procedures |
 | `speech(text, language="fr", part=None)` | Read a text aloud, MP3 bytes (`fr`, `en`, `ee`, `kbp`) |
-| `transcribe(audio, mime_type="audio/mpeg", language="fr")` | Transcribe a voice recording |
+| `transcribe(audio, mime_type="audio/mpeg", language="fr", translate=True)` | Transcribe a voice recording (`translate=False`: no French translation, sooner) |
+| `feedback(category, question, answer, comment=None, sources=None, language=None)` | Report a wrong answer |
+| `preview(url)` | Title, description and favicon of a cited page |
 | `create_alert(email, query, category=None)` | Morning e-mail alert on a topic (confirmation link first) |
 | `register_key(email, name, use_case=None)` | Request a free API key |
 | `me()` | Current API key info and usage |

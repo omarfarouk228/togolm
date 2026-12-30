@@ -88,12 +88,31 @@ const { answer } = await client.query({ question: "Comment payer le casier judic
 const mp3 = await client.speech({ text: answer, language: "ee" }); // Ewe and Kabiye voices skip digits
 ```
 
+### Voice conversation
+
+A spoken question counts as one query: `transcribe` and `speech` have their own allowance.
+
+```js
+const { text } = await client.transcribe({ audio, mimeType: "audio/webm", translate: false });
+const { answer } = await client.query({ question: text, history, spoken: true }); // 2 to 4 plain sentences
+const mp3 = await client.speech({ text: answer });
+```
+
+### Photo of a document
+
+```js
+import { readFile } from "node:fs/promises";
+
+const image = { data: await readFile("avis.jpg"), mimeType: "image/jpeg" };
+const { answer } = await client.query({ question: "Que dois-je payer, et avant quand ?", image });
+```
+
 ## All methods
 
 | Method | Description |
 |--------|-------------|
-| `query({ question, category?, language?, maxTokens?, history?, image? })` | RAG query, full response (`image` = `{ data, mimeType }`; may include a `procedure` card) |
-| `queryStream({ question, category?, language?, maxTokens?, history? })` | RAG query, SSE stream (async generator) |
+| `query({ question, category?, language?, maxTokens?, history?, image?, spoken? })` | RAG query, full response (`image` = `{ data, mimeType }`; may include a `procedure` card) |
+| `queryStream({ ...same as query })` | RAG query, SSE stream (async generator) |
 | `embed(text)` | Generate an embedding vector |
 | `search(q, { category?, source?, limit? })` | Full-text search over the corpus |
 | `categories()` | List available corpus categories |
@@ -103,7 +122,9 @@ const mp3 = await client.speech({ text: answer, language: "ee" }); // Ewe and Ka
 | `recentDocuments({ limit? })` | Most recently added documents |
 | `procedures({ q?, limit?, offset? })` / `procedure(id)` | Step-by-step administrative procedures |
 | `speech({ text, language?, part? })` | Read a text aloud, MP3 bytes (`fr`, `en`, `ee`, `kbp`) |
-| `transcribe({ audio, mimeType?, language? })` | Transcribe a voice recording |
+| `transcribe({ audio, mimeType?, language?, translate? })` | Transcribe a voice recording (`translate: false`: no French translation, sooner) |
+| `feedback({ category, question, answer, comment?, sources?, language? })` | Report a wrong answer |
+| `preview(url)` | Title, description and favicon of a cited page |
 | `createAlert({ email, query, category? })` | Morning e-mail alert on a topic (confirmation link first) |
 | `registerKey({ email, name, useCase? })` | Request a free API key |
 | `me()` | Current API key info and usage |

@@ -15,11 +15,11 @@ TogoLM is an open-source AI knowledge layer for Togo — a complete pipeline fro
 
 | Layer | Description |
 |-------|-------------|
-| **Corpus** | 114 000+ structured Togolese documents (laws, official journal, government data, press, education, health) from 60 sources, in French, Éwé and Kabiyè, about 760 000 searchable extracts |
+| **Corpus** | 133 000+ structured Togolese documents (laws, official journal, government data, press, education, health, culture, sport, theses) from 104 sources, in French, Éwé and Kabiyè, about 790 000 searchable extracts |
 | **RAG Engine** | Retrieval-Augmented Generation over the Togolese corpus |
-| **Public API** | REST endpoints consumable by any developer or app: JSON or streamed (SSE) answers, voice transcription, image questions |
+| **Public API** | REST endpoints consumable by any developer or app: JSON or streamed (SSE) answers, voice transcription, spoken answers, image questions |
 | **Procedure cards** | Exact cost, delay and documents to bring for administrative procedures (service-public.gouv.tg, investirautogo.tg), attached to answers |
-| **Bots** | Telegram (@TogoLMBot) and WhatsApp bots answering from the same RAG engine, text or voice, with `/alerte <topic>` subscriptions |
+| **Bots** | Telegram (@TogoLMBot) and WhatsApp bots answering from the same RAG engine: text, voice notes or the photo of a document, with follow-up questions, answer ratings, `/erreur` reports and `/alerte <topic>` subscriptions |
 | **Alerts** | Daily digest of new public documents on a topic, by e-mail (double opt-in), WhatsApp or Telegram |
 | **Billing** | Paid plans through PayGate Global (Flooz, T-Money): Developer 5 000 FCFA/month, Institution 50 000 FCFA/month |
 | **Admin API** | Protected endpoints for corpus management, API key CRUD, query analytics |
@@ -38,7 +38,7 @@ Togolese public data is scattered across dozens of government portals and absent
 togolm/
 ├── corpus/
 │   ├── scrapers/
-│   │   └── spiders/          # 48 Scrapy spiders, one per source or family of sources
+│   │   └── spiders/          # 50 Scrapy spider modules, one per source or family of sources
 │   └── datasets/             # Scraped JSONL files (gitignored)
 ├── rag/
 │   ├── generation/           # LangChain LCEL chains, prompts, LLM config
@@ -189,11 +189,11 @@ Interactive docs: `GET /docs` (OpenAPI at `/openapi.json`). Endpoints marked �
 | `POST` | `/v1/query` 🔑 | RAG answer as JSON, with sources and the procedure card when relevant |
 | `POST` | `/v1/query/stream` 🔑 | Same answer streamed as Server-Sent Events |
 | `POST` | `/v1/embed` 🔑 | 384-dim embedding vector |
-| `POST` | `/v1/transcribe` 🔑 | Transcribe a spoken question (Éwé and Kabiyè included) |
+| `POST` | `/v1/transcribe` 🔑 | Transcribe a spoken question (Éwé and Kabiyè included); own allowance, not the plan's quota |
 | `POST` | `/v1/speech` 🔑 | Read an answer aloud, MP3 (Éwé and Kabiyè: Meta MMS voices, or Yodi) |
 | `GET` | `/v1/procedures?q=` | Search procedure cards |
 | `GET` | `/v1/procedures/{id}` | One procedure card: cost, delay, documents, steps |
-| `POST` | `/v1/feedback` | Rate an answer |
+| `POST` | `/v1/feedback` | Report a wrong answer |
 | `GET` | `/v1/contribute/items` | Éwé / Kabiyè answers waiting for review |
 | `POST` | `/v1/contribute/reviews` | Submit a review (daily cap per IP) |
 | `POST` | `/v1/alerts` | Subscribe to a topic alert (confirmation e-mail) |
@@ -219,7 +219,7 @@ Interactive docs: `GET /docs` (OpenAPI at `/openapi.json`). Endpoints marked �
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/v1/bots/telegram/webhook` | Telegram updates (secret token header) |
+| `POST` | `/v1/bots/telegram/webhook` | Telegram updates (secret token header). Run `scripts/bots/telegram_setup.py` once, and after a change of the update types |
 | `GET` | `/v1/bots/whatsapp/webhook` | WhatsApp webhook verification |
 | `POST` | `/v1/bots/whatsapp/webhook` | WhatsApp messages (signed by Meta) |
 
@@ -281,6 +281,7 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 | `GEMINI_TTS_VOICE`, `MMS_THREADS` | French/English voice (default `Kore`), CPU threads for the MMS voices (default 2) |
 | `EMBED_DAILY_BUDGET` | Texts embedded per day (default 1000, `0` = unlimited) |
 | `QUESTION_RETENTION_DAYS` | Days before the text and user hash of a question are erased for good (default `0` = never, minimum 70) |
+| `GEMINI_TRANSCRIBE_MODEL`, `GEMINI_SUGGEST_MODEL` | Light model for French and English transcription, and for the bots' follow-up questions (default `gemini-3.5-flash-lite`) |
 | `BOT_DAILY_LIMIT` | Questions per bot user per day (default 30) |
 | `RAG_HNSW_EF_SEARCH`, `RAG_CONTEXT_NEIGHBORS` | Retrieval tuning |
 
@@ -324,72 +325,116 @@ uv run python -m finetuning.scripts.publish \
 
 ---
 
-## Corpus coverage (114 526 documents  60 sources)
+## Corpus coverage (133 903 documents, 104 sources)
 
-Snapshot of 2026-12-21; live numbers: `GET /v1/stats`. Categories: administrative  legal  education  economy  health  agriculture  politics  press.
+Snapshot of 2026-12-30; live numbers: `GET /v1/stats`. Categories: administrative, legal, education, economy, health, agriculture, politics, press, culture, culinary.
 
 | Source | Documents |
 |--------|-----------|
-| icilome.com | 23 458 |
-| atop.tg | 15 313 |
-| togoactualite.com | 13 877 |
-| republiquetogolaise.tg | 11 398 |
-| togofirst.com | 9 838 |
+| icilome.com | 23 495 |
+| atop.tg | 15 426 |
+| togoactualite.com | 13 900 |
+| republiquetogolaise.tg | 11 414 |
+| togofirst.com | 9 853 |
 | lomeinfos.com | 4 364 |
 | jo.gouv.tg | 4 066 |
+| anpetogo.org | 3 065 |
 | letogolais.com | 2 917 |
-| anpetogo.org | 2 448 |
-| savoirnews.net | 2 366 |
-| fr.wikipedia.org | 2 185 |
-| republicoftogo.com | 2 015 |
+| fr.wikipedia.org | 2 564 |
+| togofoot.tg | 2 458 |
+| savoirnews.net | 2 411 |
+| republicoftogo.com | 2 090 |
 | kbp.wikipedia.org | 1 963 |
 | edusup.net | 1 801 |
-| ee.wikipedia.org | 1 297 |
-| campus-togo.com | 1 289 |
-| togo24.tg | 1 210 |
-| finances.gouv.tg | 1 179 |
-| environnement.gouv.tg | 1 115 |
+| togopresse.tg | 1 622 |
+| wikidata.org | 1 334 |
+| ee.wikipedia.org | 1 308 |
+| campus-togo.com | 1 293 |
+| togo24.tg | 1 223 |
+| finances.gouv.tg | 1 185 |
+| environnement.gouv.tg | 1 116 |
+| elitedafrique.com | 1 052 |
+| vert-togo.tg | 1 015 |
+| laabali.com | 1 011 |
+| institutfrancais-togo.com | 1 000 |
+| d-portal.org | 977 |
+| togocultures.com | 855 |
+| togoscoop.tg | 794 |
 | arcep.tg | 733 |
-| sante-assurances.gouv.tg | 726 |
-| univ-lome.tg | 688 |
-| commerce.gouv.tg | 614 |
+| sante-assurances.gouv.tg | 727 |
+| univ-lome.tg | 693 |
+| commerce.gouv.tg | 616 |
+| devbase.gouv.tg | 558 |
 | cnss.tg | 550 |
-| yas.tg | 506 |
-| diplomatie.gouv.tg | 495 |
+| yas.tg | 511 |
+| togocheck.com | 498 |
+| diplomatie.gouv.tg | 496 |
 | agriculture.gouv.tg | 471 |
-| presidenceduconseil.gouv.tg | 461 |
+| presidenceduconseil.gouv.tg | 469 |
+| theses.fr | 453 |
+| societecivilemedias.com | 447 |
 | tourisme.gouv.tg | 406 |
+| territoire.gouv.tg | 403 |
 | planification.gouv.tg | 400 |
-| defense.gouv.tg | 373 |
-| numerique.gouv.tg | 361 |
+| otr.tg | 399 |
+| defense.gouv.tg | 374 |
+| numerique.gouv.tg | 362 |
+| actionsociale.gouv.tg | 351 |
 | education.gouv.tg | 343 |
-| otr.tg | 336 |
 | togo-port.net | 317 |
 | urbanisme.gouv.tg | 257 |
-| justice.gouv.tg | 251 |
+| justice.gouv.tg | 255 |
+| cio-mag.com | 254 |
+| togotourisme.tg | 254 |
+| agridigitale.net | 250 |
+| edusup.gouv.tg | 249 |
 | sports.gouv.tg | 248 |
-| communication.gouv.tg | 213 |
+| hcrrun-tg.org | 239 |
+| togobreakingnews.info | 239 |
+| communication.gouv.tg | 214 |
 | ohada.org | 210 |
+| investissement.gouv.tg | 195 |
 | dnccp.gouv.tg | 185 |
+| arse.tg | 181 |
 | service-public.gouv.tg | 151 |
-| edusup.gouv.tg | 138 |
+| ipdcp.tg | 140 |
+| libertetogo.tg | 139 |
 | eau.gouv.tg | 136 |
+| dagl.tg | 132 |
+| travauxpublics.gouv.tg | 126 |
+| data.humdata.org | 124 |
+| fr.globalvoices.org | 122 |
 | tde.tg | 121 |
+| maritime.gouv.tg | 118 |
 | securite.gouv.tg | 114 |
 | inseed.tg | 103 |
 | legitogo.gouv.tg | 91 |
+| projects.worldbank.org | 89 |
 | fonctionpublique.gouv.tg | 87 |
 | moov-africa.tg | 84 |
+| cuisinetogolaise.com | 82 |
 | energie.gouv.tg | 76 |
+| butodra.tg | 73 |
+| ancy.gouv.tg | 71 |
 | investirautogo.tg | 54 |
-| economie.gouv.tg | 52 |
+| economie.gouv.tg | 53 |
+| itra.tg | 38 |
 | transports.gouv.tg | 34 |
-| presidence.gouv.tg | 25 |
+| presidence.gouv.tg | 26 |
+| icat.tg | 26 |
+| togo.un.org | 25 |
+| fr.wikivoyage.org | 19 |
+| ansat.tg | 13 |
+| aeroportdelome.com | 12 |
+| sante-education.tg | 12 |
+| data.worldbank.org | 10 |
 | assemblee-nationale.tg | 8 |
+| communes.tg | 5 |
 | ftf.tg | 4 |
 | inam.tg | 3 |
-| unicef.org | 1 |
+| togo.gouv.tg | 1 |
 | europa.eu | 1 |
+| unicef.org | 1 |
 
 ---
 

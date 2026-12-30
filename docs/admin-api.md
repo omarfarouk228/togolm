@@ -12,7 +12,7 @@ All admin endpoints (except `/admin/login`) require a JWT passed as `Authorizati
 
 ### POST /v1/admin/login
 
-Exchange the `API_SECRET_KEY` value for a 24-hour JWT token.
+Exchange the `API_SECRET_KEY` value for an 8-hour JWT token.
 
 **Request**
 ```json
@@ -107,6 +107,12 @@ curl http://localhost:8000/v1/admin/corpus/stats \
 |--------|------|-------------|
 | `GET` | `/v1/admin/stats` | API request counts from Redis (`?days=7`) |
 | `GET` | `/v1/admin/health/detailed` | DB connection, Redis, embedding coverage |
+| `GET` | `/v1/admin/usage` | Usage per channel (`?days=30`): questions, users, voice, images, latency, errors, `reports`, `incidents`, and `useful` / `not_useful` taps on the bots |
+| `GET` | `/v1/admin/usage/log`, `/v1/admin/usage/export.csv` | Question log, filtered by channel, language, status; CSV export |
+| `GET` | `/v1/admin/usage/history` | Daily and monthly totals, kept after questions are erased |
+| `GET` | `/v1/admin/usage/events` | Incidents and outages per channel |
+| `GET`, `POST` | `/v1/admin/usage/health`, `/v1/admin/usage/health/check` | State of each channel, check now |
+| `GET`, `PUT`, `POST` | `/v1/admin/usage/alerts`, `/v1/admin/usage/alerts/test` | Outage e-mail address, test message |
 
 **Health response**
 ```json
@@ -118,3 +124,16 @@ curl http://localhost:8000/v1/admin/corpus/stats \
   "embedding_coverage": 0.997
 }
 ```
+
+---
+
+### Reports, languages, billing
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/v1/admin/feedback` | Reported answers, filtered by `status`, `category`, `channel` (`web`, `api`, `telegram`, `whatsapp`) and `commented=true`. `api_key_prefix` is `bot:telegram` or `bot:whatsapp` for the bots; a "Pas utile" without a remark has the category `other` and no comment |
+| `PATCH` | `/v1/admin/feedback/{id}` | Set the status: `open`, `reviewed`, `dismissed` |
+| `GET`, `PATCH` | `/v1/admin/language-reviews`, `/v1/admin/language-reviews/{id}` | Éwé and Kabiyè reviews by native speakers |
+| `GET`, `PATCH`, `DELETE` | `/v1/admin/language-items`, `/v1/admin/language-items/{id}` | Answers offered for review |
+| `GET`, `PUT` | `/v1/admin/billing/plans`, `/v1/admin/billing/plans/{plan}` | Price, quota and availability of the paid plans |
+| `GET` | `/v1/admin/billing/payments` | Payments |

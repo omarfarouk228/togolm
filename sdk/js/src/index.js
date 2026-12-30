@@ -17,6 +17,18 @@ function attachment({ data, mimeType }) {
   return { mime_type: mimeType, data: btoa(binary) };
 }
 
+function queryBody({ question, category, language, maxTokens, history, image, spoken }) {
+  return {
+    question,
+    category,
+    language,
+    max_tokens: maxTokens,
+    history,
+    image: image && attachment(image),
+    spoken,
+  };
+}
+
 export class TogoLM {
   /**
    * @param {{ apiKey?: string, baseUrl?: string }} [options]
@@ -61,26 +73,26 @@ export class TogoLM {
   /**
    * RAG query, full (non-streamed) response.
    * `history` is a list of {role: "user"|"assistant", content: string}, oldest
-   * first, for multi-turn conversations (max 20 messages).
+   * first, for multi-turn conversations (max 60 messages).
+   * `spoken: true` asks for a short answer without formatting, to be read aloud.
    */
-  query({ question, category, language, maxTokens, history, image }) {
-    return this._request("POST", "/query", {
-      body: { question, category, language, max_tokens: maxTokens, history, image: image && attachment(image) },
-    });
+  query(params) {
+    return this._request("POST", "/query", { body: queryBody(params) });
   }
 
   /**
    * RAG query streamed via SSE. Yields `{type, ...}` events:
-   * "thinking" | "chunk" | "sources" | "error".
+   * "status" | "thinking" | "chunk" | "sources" | "error". Ignore the types you
+   * do not know: new ones may be added.
    * `history` is a list of {role: "user"|"assistant", content: string}, oldest
-   * first, for multi-turn conversations (max 20 messages).
+   * first, for multi-turn conversations (max 60 messages).
    * @returns {AsyncGenerator<object>}
    */
-  async *queryStream({ question, category, language, maxTokens, history }) {
+  async *queryStream(params) {
     const res = await fetch(`${this.baseUrl}/query/stream`, {
       method: "POST",
       headers: this._headers(),
-      body: JSON.stringify({ question, category, language, max_tokens: maxTokens, history }),
+      body: JSON.stringify(queryBody(params)),
     });
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => "");
@@ -167,11 +179,29 @@ export class TogoLM {
     return new Uint8Array(await res.arrayBuffer());
   }
 
-  /** Transcribe a short voice recording (fr, ee, kbp). `audio` is bytes. */
-  transcribe({ audio, mimeType = "audio/mpeg", language = "fr" }) {
+  /**
+   * Transcribe a short voice recording (fr, en, ee, kbp). `audio` is bytes.
+   * `translate: false` skips the French translation: the text comes sooner.
+   */
+  transcribe({ audio, mimeType = "audio/mpeg", language = "fr", translate }) {
     return this._request("POST", "/transcribe", {
-      body: { audio: attachment({ data: audio, mimeType }), language },
+      body: { audio: attachment({ data: audio, mimeType }), language, translate },
     });
+  }
+
+  /**
+   * Report a wrong answer to the TogoLM team. `category` is "incorrect",
+   * "broken_source", "harmful" or "other".
+   */
+  feedback({ category, question, answer, comment, sources, language }) {
+    return this._request("POST", "/feedback", {
+      body: { category, question, answer, comment, sources, language },
+    });
+  }
+
+  /** Title, description and favicon of a page cited as a source. */
+  preview(url) {
+    return this._request("GET", "/documents/preview", { params: { url } });
   }
 
   /** Get the new public documents on a topic every morning by e-mail (confirmation link sent first). */
