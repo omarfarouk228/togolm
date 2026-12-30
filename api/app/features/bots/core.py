@@ -18,16 +18,17 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 import redis
 
 from api.app.core import redis as shared_redis
 from api.app.features.query.querylog import log_event, log_query, user_hash
-from api.app.features.query.schemas import HistoryMessage, QueryRequest
+from api.app.features.query.schemas import HistoryMessage, ImageAttachment, QueryRequest
 from rag.small_talk import is_small_talk
 
 logger = logging.getLogger("togolm.bots")
@@ -42,7 +43,8 @@ WELCOME = (
     "Bonjour ! Je suis TogoLM, l'assistant qui répond à vos questions sur le Togo "
     "(démarches, lois, santé, éducation, économie, actualité) à partir de sources "
     "officielles.\n\n"
-    "Posez votre question par écrit ou en message vocal.\n\n"
+    "Posez votre question par écrit, en message vocal, ou envoyez la photo d'un document "
+    "à expliquer.\n\n"
     "**Langue des réponses**\n"
     "/fr français\n"
     "/ee éwé\n"
@@ -78,6 +80,21 @@ QUOTA_REACHED = (
 )
 FAILURE = "Désolé, je n'ai pas pu répondre pour le moment. Réessayez dans quelques minutes."
 VOICE_FAILED = "Je n'ai pas compris ce message vocal. Pouvez-vous l'écrire ou le réenregistrer ?"
+PHOTO_FAILED = "Je n'ai pas pu lire cette photo. Pouvez-vous la reprendre, bien nette et de près ?"
+FILE_UNSUPPORTED = "Je lis les photos, pas encore les fichiers. Envoyez une photo du document."
+# Sent once per person, before the first photo is answered.
+PHOTO_NOTICE = (
+    "🔒 Votre photo est transmise à notre modèle d'IA pour être lue. TogoLM ne la garde pas. "
+    "Cachez les numéros ou les noms qui ne servent pas à votre question."
+)
+PHOTO_QUESTION = (
+    "Explique simplement ce document : ce qu'il dit, ce qu'il me demande de faire et avant "
+    "quelle date."
+)
+# Marks a photo in the conversation: while it is there, answers may quote a
+# personal document. They are then never stored outside Redis (24 hours).
+PHOTO_MARK = "[Photo]"
+PRIVATE_ANSWER = "[Réponse à une photo, non conservée]"
 TOO_SHORT = "Pouvez-vous préciser votre question ?"
 
 # The welcome with a menu instead of commands to type. A reply equal to MENU is
@@ -91,7 +108,8 @@ MENU_INTRO = (
     "Bonjour ! Je suis TogoLM, l'assistant qui répond à vos questions sur le Togo "
     "(démarches, lois, santé, éducation, économie, actualité) à partir de sources "
     "officielles.\n\n"
-    "Posez votre question par écrit ou en message vocal.\n\n"
+    "Posez votre question par écrit, en message vocal, ou envoyez la photo d'un document "
+    "à expliquer.\n\n"
     "Touchez « Menu » pour choisir la langue des réponses, recevoir des alertes "
     "ou repartir de zéro."
 )
@@ -230,7 +248,9 @@ def _remember(channel: str, user_id: str, question: str, answer: str) -> None:
 
 def _reset(channel: str, user_id: str) -> None:
     try:
-        _redis().delete(_key(channel, user_id, "history"))
+        last = _redis().get(_key(channel, user_id, "last"))
+        for name in ("history", "last", *([f"answer:{last}"] if last else [])):
+            _redis().delete(_key(channel, user_id, name))
     except Exception:
         pass
 
@@ -270,6 +290,10 @@ class Answer:
     sources: list[dict]
     procedure: dict | None = None
     language: str = "fr"
+    question: str = ""
+    off_topic: bool = False
+    private: bool = False  # about a photo sent by the user (PHOTO_MARK)
+    token: str = field(default_factory=lambda: secrets.token_hex(6))
 
 
 def _procedure_block(card: dict, style: str) -> str:
@@ -416,7 +440,7 @@ def _command(channel: str, user_id: str, text: str) -> str | None:
         words = text.split(maxsplit=1)[1:]
         if words:
             return _report(channel, user_id, words[0])
-        if not _history(channel, user_id):
+        if not _last_answer(channel, user_id):
             return REPORT_NOTHING
         if not _expect(channel, user_id, "pending_report"):
             return "Écrivez-le après la commande, par exemple : /erreur le prix a changé"
@@ -481,26 +505,19 @@ def _report(channel: str, user_id: str, comment: str) -> str:
     """Send what the user says is wrong with the last answer to the admin,
     next to the reports made on the site."""
     from api.app.core.rate_limit import within_limit
-    from api.app.features.feedback.router import FeedbackRequest, record_feedback
+    from api.app.features.feedback.router import complete_feedback
 
-    history = _history(channel, user_id)
-    if len(history) < 2:
+    last = _last_answer(channel, user_id)
+    if last is None:
         return REPORT_NOTHING
     if not within_limit("bot-report", f"{channel}:{user_id}", REPORTS_PER_DAY, 86_400):
         return "Vous avez déjà envoyé beaucoup de signalements aujourd'hui. Merci, et à demain !"
-    question, answer = history[-2], history[-1]
+    record, comment = last[1], comment.strip()[:2000]
     try:
-        record_feedback(
-            FeedbackRequest(
-                category="incorrect",
-                question=question.content,
-                answer=answer.content,
-                comment=comment.strip()[:2000],
-                language=get_language(channel, user_id),
-            ),
-            "incorrect",
-            f"bot:{channel}",
-        )
+        if record.get("report_id"):  # already reported with "Pas utile"
+            complete_feedback(record["report_id"], comment)
+        else:
+            _record_report(channel, record, comment)
     except Exception:
         logger.exception("Bot report not saved (%s)", channel)
         return "Désolé, le signalement n'a pas pu être enregistré. Réessayez dans quelques minutes."
@@ -539,18 +556,39 @@ def _ask(
     translated: bool = False,
     language: str | None = None,
     input_mode: str = "text",
+    image: ImageAttachment | None = None,
 ) -> Answer:
-    from api.app.features.query.router import _display_sources, _procedure_for, _run_text_query
+    """`question` is empty for a photo sent without a caption."""
+    from api.app.features.query.router import (
+        _display_sources,
+        _procedure_for,
+        _run_image_query,
+        _run_text_query,
+    )
 
     language = language or get_language(channel, user_id)
-    request = QueryRequest(question=question, language=language, history=_history(channel, user_id))
+    history = _history(channel, user_id)
+    private = image is not None or any(m.content.startswith(PHOTO_MARK) for m in history)
+    request = QueryRequest(
+        question=question or PHOTO_QUESTION, language=language, history=history, image=image
+    )
+    if image is not None:
+        question = f"{PHOTO_MARK} {question}".strip()
     t0 = time.monotonic()
-    if translated:
+    if image is not None:
+        result = _run_image_query(request)
+    elif translated or private:
         # Already French (voice): skip the pipeline's own translation step.
+        # About a photo: translated here, because _run_text_query also offers
+        # Éwé and Kabiyè answers for public review.
+        from rag.generation import question_for_pipeline
         from rag.orchestration.graph import run_query_graph
 
         result = run_query_graph(
-            question=question, category=None, language=language, history=request.history
+            question=question if translated else question_for_pipeline(question, language),
+            category=None,
+            language=language,
+            history=request.history,
         )
     else:
         result = _run_text_query(request)
@@ -570,11 +608,162 @@ def _ask(
     sources = _display_sources(
         [{"title": c.title, "url": c.url, "score": round(c.score, 4)} for c in result.chunks]
     )
-    return Answer(
+    answer = Answer(
         result.answer,
         [s for s in sources if s.get("url")],
         _procedure_for(sources, question),
         language,
+        question=question,
+        off_topic=result.is_off_topic,
+        private=private,
+    )
+    _save_answer(channel, user_id, answer)
+    return answer
+
+
+# ── After an answer: rating and follow-up questions ──────────────────────────
+
+
+@dataclass
+class FollowUp:
+    """What a channel offers under an answer, as buttons."""
+
+    token: str
+    questions: list[str]
+    language: str = "fr"
+
+
+RATE_PREFIX = "rate:"
+ASK_PREFIX = "ask:"
+RATE_USEFUL = {"fr": "👍 Utile", "en": "👍 Useful"}
+RATE_NOT_USEFUL = {"fr": "👎 Pas utile", "en": "👎 Not useful"}
+RATED_USEFUL = "Merci pour votre retour !"
+RATED_NOT_USEFUL = (
+    "C'est noté, merci. Pour dire ce qui n'allait pas, envoyez /erreur suivi de votre remarque."
+)
+RATED_ALREADY = "Vous avez déjà donné votre avis sur cette réponse, merci."
+ANSWER_EXPIRED = "Cette réponse est trop ancienne. Posez de nouveau votre question."
+
+
+def label(texts: dict[str, str], language: str) -> str:
+    """French for the languages without their own wording."""
+    return texts.get(language, texts["fr"])
+
+
+def rate_ids(token: str) -> tuple[str, str]:
+    return f"{RATE_PREFIX}{token}:1", f"{RATE_PREFIX}{token}:0"
+
+
+def _store_record(channel: str, user_id: str, token: str, record: dict) -> None:
+    _redis().set(_key(channel, user_id, f"answer:{token}"), json.dumps(record), ex=HISTORY_TTL_S)
+
+
+def _save_answer(channel: str, user_id: str, answer: Answer) -> None:
+    """Keep the answer for a day, for its buttons and /erreur."""
+    if answer.off_topic:
+        return
+    record = {
+        "question": answer.question[:2000],
+        "answer": PRIVATE_ANSWER if answer.private else answer.text[:8000],
+        "language": answer.language,
+    }
+    try:
+        _store_record(channel, user_id, answer.token, record)
+        _redis().set(_key(channel, user_id, "last"), answer.token, ex=HISTORY_TTL_S)
+    except Exception:
+        logger.debug("Bot answer not kept", exc_info=True)
+
+
+def _saved_answer(channel: str, user_id: str, token: str) -> dict | None:
+    """Looked up under the user's own key: nobody can rate someone else's."""
+    try:
+        raw = _redis().get(_key(channel, user_id, f"answer:{token}"))
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _last_answer(channel: str, user_id: str) -> tuple[str, dict] | None:
+    try:
+        token = _redis().get(_key(channel, user_id, "last"))
+    except Exception:
+        return None
+    record = _saved_answer(channel, user_id, token) if token else None
+    return (token, record) if record else None
+
+
+def follow_up(channel: str, user_id: str, answer: Answer) -> FollowUp | None:
+    """Buttons for an answer already sent; None for small talk or without
+    Redis. No question is suggested from an answer about a personal document."""
+    from rag.generation.suggestions import suggest_questions
+
+    record = _saved_answer(channel, user_id, answer.token)
+    if record is None:
+        return None
+    questions = (
+        [] if answer.private else suggest_questions(answer.question, answer.text, answer.language)
+    )
+    if questions:
+        try:
+            _store_record(channel, user_id, answer.token, {**record, "questions": questions})
+        except Exception:
+            questions = []
+    return FollowUp(answer.token, questions, answer.language)
+
+
+def suggested_question(channel: str, user_id: str, data: str) -> str | None:
+    """The question behind a button ("ask:<token>:<index>")."""
+    token, _, index = data.removeprefix(ASK_PREFIX).partition(":")
+    questions = (_saved_answer(channel, user_id, token) or {}).get("questions") or []
+    return questions[int(index)] if index.isdecimal() and int(index) < len(questions) else None
+
+
+def rate(channel: str, user_id: str, data: str) -> str:
+    """Reply to a tap on "Utile" or "Pas utile" ("rate:<token>:<1 or 0>")."""
+    token, _, value = data.removeprefix(RATE_PREFIX).partition(":")
+    record = _saved_answer(channel, user_id, token)
+    if record is None:
+        return ANSWER_EXPIRED
+    try:
+        first = _redis().set(
+            _key(channel, user_id, f"rated:{token}"), value, nx=True, ex=HISTORY_TTL_S
+        )
+    except Exception:
+        first = True
+    if not first:
+        return RATED_ALREADY
+    if value == "1":
+        log_event(channel, "useful")
+        return RATED_USEFUL
+    log_event(channel, "not_useful")
+    try:
+        report_id = _record_report(channel, record, None)
+        _store_record(channel, user_id, token, {**record, "report_id": report_id})
+    except Exception:
+        logger.exception("Bot rating not saved (%s)", channel)
+    return RATED_NOT_USEFUL
+
+
+def rate_last(channel: str, user_id: str, useful: bool) -> str | None:
+    """A 👍 or 👎 reaction, on the last answer; None when there is none."""
+    last = _last_answer(channel, user_id)
+    return rate(channel, user_id, rate_ids(last[0])[0 if useful else 1]) if last else None
+
+
+def _record_report(channel: str, record: dict, comment: str | None) -> str:
+    from api.app.features.feedback.router import FeedbackRequest, record_feedback
+
+    category = "incorrect" if comment else "other"
+    return record_feedback(
+        FeedbackRequest(
+            category=category,
+            question=record["question"],
+            answer=record["answer"] or "-",
+            comment=comment,
+            language=record["language"],
+        ),
+        category,
+        f"bot:{channel}",
     )
 
 
@@ -591,7 +780,8 @@ def handle_text(
 ) -> list[str]:
     """Replies (already formatted for the channel) to a text message.
     `counted`: the caller already took this question from the daily quota.
-    `answers`: receives the answer itself, for a channel that reads it aloud."""
+    `answers`: receives the answer itself, for its buttons (follow_up) or for a
+    channel that reads it aloud."""
 
     def fmt(reply: str) -> list[str]:
         if reply == MENU:
@@ -613,6 +803,12 @@ def handle_text(
         return fmt(reply)
     if _GREETING_RE.fullmatch(text.strip().replace("\u2019", "'")):
         return fmt(MENU)
+    if text.strip().rstrip(".") in ("1", "2", "3"):  # a suggested question, by its number
+        last = _last_answer(channel, user_id)
+        index = int(text.strip().rstrip(".")) - 1
+        questions = (last[1].get("questions") or []) if last else []
+        if index < len(questions):
+            text = questions[index]
     if len(text.strip()) < 3:
         return [TOO_SHORT]
     # "Merci !" gets a ready reply: it costs nothing, so it is not counted.
@@ -640,6 +836,43 @@ def handle_text(
             error=type(exc).__name__,
         )
         return [FAILURE]
+
+
+def handle_photo(
+    channel: str,
+    user_id: str,
+    mime_type: str,
+    data_b64: str,
+    caption: str,
+    style: str,
+    answers: list[Answer] | None = None,
+) -> list[str]:
+    """Explain a photographed document, or answer the caption about it. The
+    photo is only held in memory; the log keeps the caption, not the content."""
+    try:
+        image = ImageAttachment(mime_type=mime_type, data=data_b64)
+    except ValueError:
+        return [PHOTO_FAILED]
+    if not _within_quota(channel, user_id):
+        return [QUOTA_REACHED.format(n=DAILY_LIMIT)]
+    try:
+        answer = _ask(channel, user_id, caption.strip()[:4000], input_mode="image", image=image)
+    except Exception as exc:
+        logger.error("Bot photo failed (%s): %s", channel, type(exc).__name__)
+        log_event(channel, "error", f"photo: {type(exc).__name__}")
+        return [FAILURE]
+    if answers is not None:
+        answers.append(answer)
+    return render(answer, style)
+
+
+def photo_notice(channel: str, user_id: str) -> str | None:
+    """What happens to a photo, the first time someone sends one."""
+    try:
+        key = _key(channel, user_id, "photo_notice")
+        return PHOTO_NOTICE if _redis().set(key, 1, nx=True, ex=90 * 86400) else None
+    except Exception:
+        return PHOTO_NOTICE
 
 
 def handle_voice(

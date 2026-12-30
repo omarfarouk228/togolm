@@ -154,6 +154,7 @@ IMAGE_UNDERSTANDING_SYSTEM = (
     "UNE requête de recherche autonome et précise, en français, qui capture ce que "
     "l'utilisateur cherche réellement à savoir (le sujet du document, le texte ou les "
     "données visibles pertinentes, le point qu'il souligne). "
+    "N'y mets jamais le nom d'un particulier, un numéro personnel ni une adresse. "
     "Réponds UNIQUEMENT avec la requête reformulée, sans guillemets ni explication."
 )
 

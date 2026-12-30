@@ -234,7 +234,7 @@ def test_telegram_does_not_download_voice_once_the_quota_is_reached(fake_redis):
     with (
         patch.object(core, "DAILY_LIMIT", 0),
         patch.object(telegram, "_call", return_value={"ok": True}),
-        patch.object(telegram, "_download_voice") as download,
+        patch.object(telegram, "_download") as download,
         patch.object(telegram, "send") as send,
         patch.object(core, "handle_voice") as handle_voice,
     ):
@@ -552,7 +552,8 @@ def test_whatsapp_list_reply_message_is_routed_to_the_menu(fake_redis):
 def test_error_report_reaches_the_admin_with_the_last_answer(fake_redis):
     from db import get_conn
 
-    core._remember("whatsapp", "228901", "Prix du passeport ?", "Il coûte 10 000 FCFA.")
+    answer = core.Answer("Il coûte 10 000 FCFA.", [], question="Prix du passeport ?")
+    core._save_answer("whatsapp", "228901", answer)
     prompt = core.menu_reply("whatsapp", "228901", "menu:erreur", "whatsapp")
     assert "faux" in prompt[0]
     with patch.object(core, "_ask") as ask:
@@ -584,7 +585,7 @@ def test_error_report_needs_a_previous_answer(fake_redis):
 
 
 def test_asking_for_an_alert_cancels_a_pending_report(fake_redis):
-    core._remember("telegram", "78", "Question ?", "Réponse.")
+    core._save_answer("telegram", "78", core.Answer("Réponse.", [], question="Question ?"))
     core.menu_choice("telegram", "78", "erreur")
     core.menu_choice("telegram", "78", "alerte")
     assert not core._take_pending("telegram", "78", "pending_report")
