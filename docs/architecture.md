@@ -217,7 +217,7 @@ En développement (`API_ENV=development`) avec `API_KEYS` vide, n'importe quelle
 | Développeur | 1 000 | 5 000 FCFA / mois |
 | Institution | 100 000 | 50 000 FCFA / mois |
 
-Compteurs Redis `INCR` + `EXPIRE`, atomiques entre workers. En cas de panne Redis, les requêtes passent (fail-open). L'identifiant d'appareil existe parce que beaucoup d'utilisateurs mobiles togolais partagent une même IP publique.
+Une question vocale compte pour une seule requête : `/v1/transcribe` et `/v1/speech` ont leur propre compteur, trois fois plus large. Compteurs Redis `INCR` + `EXPIRE`, atomiques entre workers. En cas de panne Redis, les requêtes passent (fail-open). L'identifiant d'appareil existe parce que beaucoup d'utilisateurs mobiles togolais partagent une même IP publique.
 
 ### 5.3 Bots et alertes
 

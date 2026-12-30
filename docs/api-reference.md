@@ -29,9 +29,9 @@ The complete list (public, account and billing, bots, admin) is kept in the [REA
 | `GET` | `/v1/documents/{id}` | Document detail + chunks |
 | `GET` | `/v1/search?q=` | Full-text search |
 | `POST` | `/v1/query` | RAG query (full response), optional image |
-| `POST` | `/v1/query/stream` | RAG query (SSE stream) |
+| `POST` | `/v1/query/stream` | RAG query (SSE stream). `spoken: true`: a short answer without formatting, to be read aloud |
 | `POST` | `/v1/embed` | Generate embedding vector |
-| `POST` | `/v1/transcribe` | Transcribe a spoken question (French, English, Éwé, Kabiyè) |
+| `POST` | `/v1/transcribe` | Transcribe a spoken question (French, English, Éwé, Kabiyè). `translate: false` skips the French translation and answers sooner |
 | `POST` | `/v1/speech` | Answer read aloud, MP3, in two parts (`part` 0 then 1; 204 when there is no part 1) |
 | `GET` | `/v1/procedures?q=`, `/v1/procedures/{id}` | Procedure cards: cost, delay, documents, steps |
 | `POST` | `/v1/alerts` | Subscribe to a topic alert by e-mail |
@@ -40,6 +40,8 @@ The complete list (public, account and billing, bots, admin) is kept in the [REA
 | `POST` | `/v1/auth/keys/rotate` | Revoke this key and get its replacement |
 | `GET` | `/v1/billing/plans` | Paid plans and prices |
 | `POST` | `/v1/billing/checkout` | Start a Flooz or T-Money payment (PayGate) |
+
+A spoken question counts as one query: `/v1/transcribe` and `/v1/speech` do not use the plan's quota. They have their own daily allowance, three times as large.
 
 ---
 

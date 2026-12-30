@@ -67,7 +67,7 @@ def test_transcribe_endpoint(client: TestClient):
         "language": "ee",
         "spoken_language": "ee",
     }
-    t.assert_called_once_with("audio/webm", "AAAA", "ee")
+    t.assert_called_once_with("audio/webm", "AAAA", "ee", True)
 
 
 def test_empty_transcription_is_a_422(client: TestClient):
@@ -80,3 +80,26 @@ def test_empty_transcription_is_a_422(client: TestClient):
     ):
         resp = client.post("/v1/transcribe", json={"audio": AUDIO, "language": "ee"})
     assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("translate", [True, False])
+def test_translation_is_only_asked_for_when_wanted(monkeypatch, translate):
+    from rag.generation import audio
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    calls = []
+
+    class Models:
+        def generate_content(self, model, contents, config):
+            calls.append((model, contents[1], config.http_options.timeout))
+            if len(calls) == 1:
+                raise TimeoutError("slow")
+            return type("R", (), {"text": '{"langue": "fr", "transcription": "Bonjour"}'})()
+
+    monkeypatch.setattr(audio, "_client", lambda key: type("C", (), {"models": Models()})())
+    result = audio.transcribe_audio("audio/webm", "AAAA", "fr", translate)
+
+    assert result == {"text": "Bonjour", "translation_fr": "", "spoken_language": "fr"}
+    assert all(("francais" in prompt) is translate for _, prompt, _ in calls)
+    # A slow first model gives way quickly, the fallback gets the full time.
+    assert [timeout for _, _, timeout in calls] == [10_000, 30_000]

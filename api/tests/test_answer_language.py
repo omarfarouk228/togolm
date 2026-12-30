@@ -60,7 +60,7 @@ def test_stream_endpoint_answers_in_requested_language(client: TestClient):
 
     captured = {}
 
-    def fake_stream(question, chunks, history, max_output_tokens=2048, language="fr"):
+    def fake_stream(question, chunks, history, max_output_tokens=2048, language="fr", spoken=False):
         captured["question"] = question
         captured["language"] = language
         yield ("chunk", "Ŋkɔ")

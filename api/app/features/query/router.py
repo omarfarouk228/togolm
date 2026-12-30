@@ -654,6 +654,7 @@ def _stream_text_query(
                     history,
                     max_output_tokens=request.max_tokens,
                     language=request.language,
+                    spoken=request.spoken,
                 ),
                 "generating",
             ):
@@ -770,13 +771,19 @@ async def transcribe(request: TranscribeRequest):
 
     Browsers' built-in dictation has no Éwé or Kabiyè model, so clients send
     the recording and Gemini transcribes it. Returns the text in the language
-    spoken plus a French translation. Counts toward the query rate limit.
+    spoken plus a French translation. Has its own allowance: a spoken
+    question counts as one query, whatever it takes to hear it and read the
+    answer.
     """
     if not gemini_available():
         raise HTTPException(status_code=503, detail="Transcription unavailable.")
     try:
         result = await asyncio.to_thread(
-            transcribe_audio, request.audio.mime_type, request.audio.data, request.language
+            transcribe_audio,
+            request.audio.mime_type,
+            request.audio.data,
+            request.language,
+            request.translate,
         )
     except TranscriptionError:
         raise HTTPException(status_code=502, detail="Transcription failed, try again.")
@@ -801,7 +808,7 @@ async def speech(request: SpeechRequest):
     Formatting and links are left out, and only the first sentences are read
     (about 450 characters). With `part`, the site asks for the short first
     sentence and the rest at the same time, and starts playing sooner.
-    Counts toward the query rate limit.
+    Does not count as a query (see /transcribe).
     """
     if not speech_available(request.language):
         raise HTTPException(status_code=503, detail="No voice available for this language.")
