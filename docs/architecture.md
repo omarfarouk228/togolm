@@ -166,7 +166,7 @@ Si aucun modèle ne répond, l'API renvoie les extraits les plus pertinents plut
 
 | Sens | Français, anglais | Éwé, kabiyè |
 |------|-------------------|-------------|
-| Question parlée (`/v1/transcribe`) | Gemini | Gemini |
+| Question parlée (`/v1/transcribe`) | Gemini léger (`GEMINI_TRANSCRIBE_MODEL`, `gemini-3.5-flash-lite` par défaut), puis les modèles habituels en secours | Gemini (modèles habituels) |
 | Réponse lue (`/v1/speech`) | Gemini TTS (`GEMINI_TTS_VOICE`, `Kore` par défaut) | Meta MMS (`facebook/mms-tts-ewe`, `-kbp`) sur le CPU du serveur, ou Yodi (yodi.tg) si `YODI_API_KEY` est défini |
 
 La réponse lue part en deux morceaux (`part` 0 puis 1) pour que la lecture commence vite. Meta MMS est sous licence CC-BY-NC 4.0, utilisé sur décision du propriétaire (`MMS_TTS_ENABLED=0` le coupe) ; ses voix sautent les chiffres. `SPEECH_DAILY_LIMIT` plafonne les synthèses par jour.
