@@ -247,3 +247,30 @@ def test_within_limit_counts_per_identifier_and_fails_open():
     r.expire.assert_called_with("togolm:limit:thing:1.2.3.4", 60, nx=True)
     with patch("api.app.core.rate_limit._get_redis", side_effect=ConnectionError("down")):
         assert within_limit("thing", "1.2.3.4", 2, 60)
+
+
+@pytest.mark.parametrize("path", ["/v1/transcribe", "/v1/speech"])
+def test_voice_requests_leave_the_question_quota_alone(path):
+    from api.app.core import rate_limit
+
+    counts: dict[str, int] = {}
+    redis = MagicMock()
+
+    def incr(key):
+        counts[key] = counts.get(key, 0) + 1
+        return counts[key]
+
+    redis.incr.side_effect = incr
+    request = _make_request()
+    request.url.path = path
+    allowed = 20 * rate_limit.VOICE_REQUESTS_PER_QUERY
+    with patch.object(rate_limit, "_get_redis", return_value=redis):
+        for _ in range(allowed):
+            rate_limit.check_rate_limit(request, None)
+        with pytest.raises(HTTPException) as exc:
+            rate_limit.check_rate_limit(request, None)
+        assert exc.value.status_code == 429
+        request.url.path = "/v1/query/stream"
+        rate_limit.check_rate_limit(request, None)  # the 20 questions are untouched
+    assert counts["rl:voice:anon:1.2.3.4"] == allowed + 1
+    assert counts["rl:anon:1.2.3.4"] == 1

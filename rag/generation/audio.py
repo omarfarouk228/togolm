@@ -4,12 +4,14 @@ Speech-to-text for voice questions, including Éwé and Kabiyè.
 Browsers' built-in dictation (Web Speech API) has no Éwé or Kabiyè model, so
 the chat sends the recording here instead and Gemini, which understands
 audio, transcribes it. The transcription is returned in the language spoken
-(standard orthography) together with a French translation.
+(standard orthography) together with a French translation, unless the caller
+has no use for one: writing it takes as long as the transcription itself.
 """
 
 import base64
 import json
 import os
+from functools import lru_cache
 
 from rag.generation.llm import _fallback_model_name, _primary_model_name
 
@@ -40,31 +42,40 @@ PROMPT = (
     "{orthography} N'invente rien : si un passage est inaudible, écris [inaudible]. "
     "Réponds UNIQUEMENT avec un objet JSON de la forme "
     '{{"langue": "<code de la langue réellement parlée : fr, ee, kbp, en ou autre>", '
-    '"transcription": "<texte exact dans la langue parlée>", '
-    '"francais": "<traduction française fidèle>"}}.'
+    '"transcription": "<texte exact dans la langue parlée>"{translation}}}.'
 )
+TRANSLATION_FIELD = ', "francais": "<traduction française fidèle>"'
 
 
 # A stalled call must not hold the request open forever.
 TRANSCRIBE_TIMEOUT_MS = 30_000
+# The first model answers in about 3 s; past this, the fallback is faster than
+# waiting. 10 s is the shortest deadline the Gemini API accepts.
+FIRST_MODEL_TIMEOUT_MS = 10_000
 
 
 class TranscriptionError(Exception):
     """Raised when no model could transcribe the recording."""
 
 
-def transcribe_audio(mime_type: str, data_b64: str, language: str) -> dict:
-    """Return {"text", "translation_fr", "spoken_language"} for the recording."""
+@lru_cache(maxsize=1)
+def _client(api_key: str):
+    """Kept between calls: a new one costs a TLS handshake each time."""
     from google import genai
+
+    return genai.Client(api_key=api_key)
+
+
+def transcribe_audio(mime_type: str, data_b64: str, language: str, translate: bool = True) -> dict:
+    """Return {"text", "translation_fr", "spoken_language"} for the recording.
+    Without `translate`, translation_fr is empty and the answer comes sooner."""
     from google.genai import types
 
-    client = genai.Client(
-        api_key=os.environ["GEMINI_API_KEY"],
-        http_options=types.HttpOptions(timeout=TRANSCRIBE_TIMEOUT_MS),
-    )
+    client = _client(os.environ["GEMINI_API_KEY"])
     prompt = PROMPT.format(
         language=LANGUAGE_NAMES.get(language, "français"),
         orthography=ORTHOGRAPHY_HINTS.get(language, ""),
+        translation=TRANSLATION_FIELD if translate else "",
     )
     contents = [
         types.Part.from_bytes(data=base64.b64decode(data_b64), mime_type=mime_type),
@@ -76,7 +87,11 @@ def transcribe_audio(mime_type: str, data_b64: str, language: str) -> dict:
     if _fallback_model_name() not in models:
         models.append(_fallback_model_name())
     for model in models:
+        last = model == models[-1]
         config = types.GenerateContentConfig(
+            http_options=types.HttpOptions(
+                timeout=TRANSCRIBE_TIMEOUT_MS if last else FIRST_MODEL_TIMEOUT_MS
+            ),
             response_mime_type="application/json",
             temperature=0,
             max_output_tokens=1024,

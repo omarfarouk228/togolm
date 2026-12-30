@@ -9,6 +9,11 @@ Quotas per 24-hour window:
     dev plan     : 1 000 req  (identified by key ID)
     institution  : 100 000 req (identified by key ID — effectively unlimited)
 
+A spoken question takes up to four requests: transcription, question, and the
+answer read in two parts. Only the question counts toward the quota; the voice
+requests have a separate allowance, VOICE_REQUESTS_PER_QUERY times as large, so
+that they can never cost more than the questions they go with.
+
 Uses Redis INCR + EXPIRE (atomic, safe across multiple Uvicorn workers).
 Fails open: if Redis is unavailable, requests are allowed through.
 
@@ -48,6 +53,8 @@ PLAN_QUOTAS: dict[str, int] = {k: v[0] for k, v in _LIMITS.items()}
 # client-chosen and can be forged, so a per-IP ceiling stays the real bound
 # on what one address can consume.
 ANON_SHARED_IP_LIMIT = 150
+VOICE_REQUESTS_PER_QUERY = 3  # one transcription, two parts read aloud
+_VOICE_PATHS = ("/transcribe", "/speech")
 _CLIENT_ID_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
 
 
@@ -119,6 +126,11 @@ def check_rate_limit(
                 (f"rl:anon-ip:{identifier}", ANON_SHARED_IP_LIMIT),
                 (f"rl:anon-device:{identifier}:{client_id}", max_req),
             ]
+    if str(request.url.path).endswith(_VOICE_PATHS):
+        buckets = [
+            (key.replace("rl:", "rl:voice:", 1), limit * VOICE_REQUESTS_PER_QUERY)
+            for key, limit in buckets
+        ]
     today = datetime.date.today().isoformat()
 
     try:

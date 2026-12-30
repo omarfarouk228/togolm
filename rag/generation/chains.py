@@ -40,6 +40,7 @@ from rag.generation.prompts import (
     RAG_ANSWER_PROMPT,
     REWRITE_PROMPT,
     ROUTER_PROMPT,
+    SPOKEN_ANSWER,
     TRANSLATE_TO_FRENCH_PROMPT,
     language_instruction,
 )
@@ -454,6 +455,7 @@ def stream_answer(
     history: History | None = None,
     max_output_tokens: int = 2048,
     language: str = "fr",
+    spoken: bool = False,
 ) -> Iterator[tuple[str, str]]:
     """Stream a RAG answer. Raises on LLM failure so the caller can fall back."""
     history_msgs = _history_messages(history or [], limit=6, truncate=400)
@@ -461,7 +463,8 @@ def stream_answer(
         context=_format_context(chunks),
         question=question,
         history=history_msgs,
-        language_instruction=_language_section(language, question),
+        language_instruction=_language_section(language, question)
+        + (SPOKEN_ANSWER if spoken else ""),
     )
     model = get_chat_model_with_fallback(max_output_tokens=max_output_tokens, streaming=True)
     try:
