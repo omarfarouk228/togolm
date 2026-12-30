@@ -109,7 +109,12 @@ class TestProcedureWithoutCard:
         card = _chunk("Coût : 30 000 F CFA", source="service-public.gouv.tg")
         section = chains._context_section([press])
         assert section.index(prompts.CONTEXT_CLOSE) < section.index("RAPPEL")
-        assert "RAPPEL" not in chains._context_section([press, card])
+        card.title = "Demande de permis de conduire"
+        question = "Comment renouveler mon permis ?"
+        assert "RAPPEL" not in chains._context_section([press, card], question)
+        # A card about something else is no card: prices were made up (2026-12-30).
+        card.title = "Demande d'abonnement ou de renouvellement à la boîte postale"
+        assert "RAPPEL" in chains._context_section([press, card], question)
         assert chains._context_section([]) == chains._format_context([])
 
     def test_a_closed_site_named_by_an_article_is_not_shown_to_the_model(self):

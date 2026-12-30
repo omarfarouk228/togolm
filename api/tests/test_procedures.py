@@ -165,6 +165,14 @@ def test_no_card_when_no_procedure_title_matches_the_question():
         lookup.assert_called_once_with("https://service-public.gouv.tg/demarche/passeport")
 
 
+def test_sharing_only_the_act_is_no_match():
+    from rag.procedures import title_matches
+
+    post_box = "Demande d'abonnement ou de renouvellement à la boîte postale"
+    assert not title_matches("Quel prix pour renouveler le permis de conduire ?", post_box)
+    assert title_matches("Comment renouveler ma boîte postale ?", post_box)
+
+
 def test_bot_reply_includes_the_exact_checklist():
     card = parse_procedure(SERVICE_PUBLIC) | {"title": "Copie d'acte d'état civil"}
     (message,) = core.render(core.Answer("Voici la démarche.", [], card), "whatsapp")

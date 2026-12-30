@@ -14,6 +14,67 @@ import re
 
 PROCEDURE_SOURCES = ("service-public.gouv.tg", "investirautogo.tg")
 
+
+def title_stems(text: str) -> set[str]:
+    """Word stems used to match a procedure title against a question."""
+    from rag.retrieval.enrichment import normalize_query
+
+    # Six-letter prefixes make "renouveler" meet "renouvellement"; short words
+    # (de, du, la, en, ...) carry no meaning here.
+    return {w[:6] for w in re.findall(r"[a-z0-9]+", normalize_query(text)) if len(w) >= 4}
+
+
+# Stems of words every procedure question or title can carry ("quels documents
+# faut-il pour...", "Demande de..."): sharing only these says nothing about
+# which procedure is meant.
+_GENERIC_STEMS = {
+    "quel",
+    "quels",
+    "quell",
+    "pour",
+    "faut",
+    "comme",
+    "combie",
+    "docume",
+    "pieces",
+    "piece",
+    "demand",
+    "dossie",
+    "obteni",
+    "obtien",
+    "obtent",
+    "avoir",
+    "faire",
+    "quoi",
+    "sont",
+    "dois",
+    "doit",
+    "besoi",
+    "fourni",
+    "etape",
+    "etapes",
+    "procad",
+    "proced",
+    "delai",
+    "cout",
+    "coute",
+    "prix",
+    "togo",
+    "togola",
+    "mon",
+    "notre",
+    "votre",
+    # The act, not the document: a licence renewal is not a post-box renewal.
+    "renouv",
+    "duplic",
+}
+
+
+def title_matches(question: str, title: str) -> bool:
+    """Whether a card's title names what the question is about."""
+    return bool((title_stems(question) & title_stems(title)) - _GENERIC_STEMS)
+
+
 # Field -> label patterns (first match wins), both sources' wordings.
 FIELDS = [
     ("summary", r"description"),
