@@ -18,6 +18,8 @@ def normalize_language(v: str | None) -> str:
 # break real conversations, and generation reads at most the first 400
 # characters of a history message anyway (rag.generation.chains).
 MAX_HISTORY_CONTENT_CHARS = 4000
+# Enough to answer "what did we talk about?" (chains.RECALL_MESSAGES).
+MAX_HISTORY_MESSAGES = 60
 
 
 class HistoryMessage(BaseModel):
@@ -62,7 +64,7 @@ class QueryRequest(BaseModel):
     category: str | None = Field(None, max_length=64)
     language: str = "fr"
     max_tokens: int = Field(3000, ge=50, le=4096)
-    history: list[HistoryMessage] = Field(default_factory=list, max_length=20)
+    history: list[HistoryMessage] = Field(default_factory=list, max_length=MAX_HISTORY_MESSAGES)
     image: ImageAttachment | None = None
     spoken: bool = Field(
         False, description="Streaming only: a short answer without formatting, to be read aloud"

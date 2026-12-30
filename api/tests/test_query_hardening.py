@@ -133,8 +133,8 @@ class TestInputBounds:
         assert resp.status_code == 200
         assert len(build.call_args.kwargs["history"][0]["content"]) == 4000
 
-    def test_history_is_still_capped_at_20_messages(self):
-        history = [{"role": "user", "content": "q"}] * 21
+    def test_history_is_still_capped_at_60_messages(self):
+        history = [{"role": "user", "content": "q"}] * 61
         resp = client.post("/v1/query", json={"question": "Question valide ?", "history": history})
         assert resp.status_code == 422
 

@@ -271,3 +271,27 @@ def test_image_answers_follow_the_chosen_language(language, expected):
             chains._image_context_answer_messages("Quoi ?", [], "image/png", "QUJD", [], language),
         ):
             assert ("RÉPONDS EN ÉWÉ" in messages[-1].content[1]["text"]) is expected
+
+
+def test_light_model_thinking_setting():
+    from rag.generation.audio import DEFAULT_LIGHT_MODEL, _thinking_off
+
+    assert _thinking_off(DEFAULT_LIGHT_MODEL) == {"thinking_level": "MINIMAL"}
+    assert _thinking_off("gemini-3.8-flash") == {"thinking_budget": 0}
+
+
+def test_photo_answer_is_text_when_the_model_replies_in_blocks(monkeypatch):
+    from langchain_core.messages import AIMessage
+
+    from rag.generation import chains
+
+    reply = AIMessage(
+        content=[{"type": "text", "text": "Payez 45 000 FCFA.", "extras": {"signature": "Eqs"}}]
+    )
+    model = SimpleNamespace(invoke=lambda messages: reply)
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.fake-key")
+    with patch.object(chains, "get_chat_model_with_fallback", return_value=model):
+        assert chains.describe_image_question("image/png", "QUJD", "?") == "Payez 45 000 FCFA."
+        assert chains.answer_from_image("image/png", "QUJD", "?") == "Payez 45 000 FCFA."
+        answer = chains.build_answer_with_image("?", [], "image/png", "QUJD")
+    assert answer == "Payez 45 000 FCFA."

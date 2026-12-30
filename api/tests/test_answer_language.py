@@ -108,3 +108,23 @@ def test_off_topic_prompt_carries_the_answer_language():
     assert "réponds en éwé" in system_text("ee")
     assert "réponds en kabiyè" in system_text("kbp")
     assert "CONSIGNE DE LANGUE" not in system_text("fr")
+
+
+def test_a_question_about_the_conversation_gets_all_of_it(monkeypatch):
+    """It used to get the last 4 messages, and "forgot" the start of a call."""
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    from rag.generation import chains
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.fake-key")
+    history = [
+        {"role": role, "content": f"{role} {i}"}
+        for i in range(15)
+        for role in ("user", "assistant")
+    ]
+    seen = []
+    model = RunnableLambda(lambda prompt: seen.append(prompt) or AIMessage("Des régions."))
+    monkeypatch.setattr(chains, "get_chat_model_with_fallback", lambda **kwargs: model)
+    chains.answer_without_corpus("De quoi a-t-on discuté ?", history)
+    assert "user 0" in [m.content for m in seen[0].to_messages()]
