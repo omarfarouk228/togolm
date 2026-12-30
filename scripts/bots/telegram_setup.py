@@ -23,13 +23,14 @@ COMMANDS = [
     ("kbp", "Réponses en kabiyè (expérimental)"),
     ("en", "Answers in English"),
     ("nouveau", "Nouvelle conversation"),
+    ("erreur", "Signaler une erreur dans la dernière réponse"),
     ("alerte", "Suivre un sujet (ex. : /alerte appel d'offres informatique)"),
     ("alertes", "Mes alertes"),
     ("stopalertes", "Arrêter mes alertes"),
 ]
 DESCRIPTION = (
     "Assistant sur le Togo : démarches, lois, santé, éducation, économie et actualité, "
-    "à partir de sources officielles. Question écrite ou message vocal, en français, "
+    "à partir de sources officielles. Question écrite, message vocal ou photo d'un document, en français, "
     "éwé ou kabiyè."
 )
 
@@ -47,8 +48,8 @@ def main() -> int:
             {
                 "url": WEBHOOK_URL,
                 "secret_token": secret,
-                "allowed_updates": ["message"],
-                "drop_pending_updates": True,
+                # callback_query: taps on the buttons under an answer.
+                "allowed_updates": ["message", "callback_query"],
             },
         ),
         ("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS]}),

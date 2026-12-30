@@ -11,6 +11,7 @@ The webhook answers 200 at once and the reply is built in the background
 """
 
 import base64
+import html
 import logging
 import os
 import secrets
@@ -29,6 +30,7 @@ router = APIRouter(tags=["Bots"], include_in_schema=False)
 
 API = "https://api.telegram.org"
 MAX_VOICE_BYTES = 10 * 1024 * 1024
+MAX_PHOTO_BYTES = 3_900_000  # ImageAttachment takes about 4 MB
 
 
 def _token() -> str:
@@ -57,7 +59,9 @@ def menu_keyboard() -> dict:
     }
 
 
-def send(chat_id: int, texts: list[str]) -> None:
+def send(chat_id: int, texts: list[str]) -> int | None:
+    """Send the messages; the id of the last one, to attach buttons to it."""
+    message_id = None
     for text in texts:
         if text == core.MENU:
             _call(
@@ -77,9 +81,33 @@ def send(chat_id: int, texts: list[str]) -> None:
         )
         if not result.get("ok"):
             # Malformed HTML from an unusual answer: send it as plain text.
-            retry = _call("sendMessage", chat_id=chat_id, text=text)
-            if not retry.get("ok"):
-                log_event("telegram", "send_refused", str(retry.get("description"))[:300])
+            result = _call("sendMessage", chat_id=chat_id, text=text)
+            if not result.get("ok"):
+                log_event("telegram", "send_refused", str(result.get("description"))[:300])
+        message_id = (result.get("result") or {}).get("message_id")
+    return message_id
+
+
+def answer_buttons(extras: core.FollowUp) -> dict:
+    """Follow-up questions, one per row, then the rating."""
+    useful, not_useful = core.rate_ids(extras.token)
+    rows = [
+        [{"text": q, "callback_data": f"{core.ASK_PREFIX}{extras.token}:{i}"}]
+        for i, q in enumerate(extras.questions)
+    ]
+    rows.append(
+        [
+            {
+                "text": core.label(core.RATE_USEFUL, extras.language),
+                "callback_data": useful,
+            },
+            {
+                "text": core.label(core.RATE_NOT_USEFUL, extras.language),
+                "callback_data": not_useful,
+            },
+        ]
+    )
+    return {"inline_keyboard": rows}
 
 
 def send_voice(chat_id: int, audio: bytes) -> None:
@@ -117,52 +145,118 @@ def showing(chat_id: int, action: str) -> Iterator[None]:
         done.set()
 
 
-def _download_voice(file_id: str) -> bytes | None:
+def _download(file_id: str, max_bytes: int = MAX_VOICE_BYTES) -> bytes | None:
     info = _call("getFile", file_id=file_id).get("result") or {}
-    if not info.get("file_path") or info.get("file_size", 0) > MAX_VOICE_BYTES:
+    if not info.get("file_path") or info.get("file_size", 0) > max_bytes:
         return None
     with _client(60) as client:
         response = client.get(f"{API}/file/bot{_token()}/{info['file_path']}")
     return response.content if response.status_code == 200 else None
 
 
-def process_update(update: dict) -> None:
-    message = update.get("message") or {}
-    chat_id = (message.get("chat") or {}).get("id")
-    if not chat_id or not core.first_delivery("telegram", str(update.get("update_id"))):
+def _photo_of(message: dict) -> tuple[str, str] | None:
+    """(file id, type) of the photo in a message: the largest size Telegram
+    offers within the limit, or an image sent as a file."""
+    sizes = [p for p in message.get("photo") or [] if p.get("file_size", 0) <= MAX_PHOTO_BYTES]
+    if sizes:
+        best = max(sizes, key=lambda p: p.get("width", 0) * p.get("height", 0))
+        return best["file_id"], "image/jpeg"
+    document = message.get("document") or {}
+    if (document.get("mime_type") or "").startswith("image/"):
+        return document["file_id"], document["mime_type"]
+    return None
+
+
+def _replies(message: dict, chat_id: int, user_id: str, answers: list[core.Answer]) -> list[str]:
+    voice = message.get("voice") or message.get("audio")
+    photo = _photo_of(message)
+    if (voice or photo) and core.quota_reached("telegram", user_id):
+        # Checked before the download: no file fetched, nothing transcribed.
+        return [core.QUOTA_REACHED.format(n=core.DAILY_LIMIT)]
+    if voice:
+        audio = _download(voice["file_id"])
+        if not audio:
+            return [core.VOICE_FAILED]
+        mime_type = voice.get("mime_type") or "audio/ogg"
+        data = base64.b64encode(audio).decode()
+        return core.handle_voice("telegram", user_id, mime_type, data, "html", answers)
+    if photo:
+        if notice := core.photo_notice("telegram", user_id):
+            send(chat_id, [notice])
+        image = _download(photo[0], MAX_PHOTO_BYTES)
+        if not image:
+            return [core.PHOTO_FAILED]
+        data = base64.b64encode(image).decode()
+        caption = message.get("caption") or ""
+        return core.handle_photo("telegram", user_id, photo[1], data, caption, "html", answers)
+    if message.get("document"):
+        return [core.FILE_UNSUPPORTED]
+    if message.get("text"):
+        return core.handle_text("telegram", user_id, message["text"], "html", answers=answers)
+    return [core.MENU]
+
+
+def _offer_more(chat_id: int, user_id: str, message_id: int | None, answer: core.Answer) -> None:
+    """Add the buttons under an answer already sent."""
+    if message_id and (extras := core.follow_up("telegram", user_id, answer)):
+        _call(
+            "editMessageReplyMarkup",
+            chat_id=chat_id,
+            message_id=message_id,
+            reply_markup=answer_buttons(extras),
+        )
+
+
+def process_button(callback: dict) -> None:
+    """A tap on a button under an answer."""
+    chat_id = ((callback.get("message") or {}).get("chat") or {}).get("id")
+    data = callback.get("data") or ""
+    if not chat_id:
         return
     user_id = str(chat_id)
-    answers: list[core.Answer] = []  # filled for a voice message: read aloud too
-    try:
-        with showing(chat_id, "typing"):
-            voice = message.get("voice") or message.get("audio")
-            if voice and core.quota_reached("telegram", user_id):
-                # Checked before the download: no file fetched, nothing transcribed.
-                replies = [core.QUOTA_REACHED.format(n=core.DAILY_LIMIT)]
-            elif voice:
-                audio = _download_voice(voice["file_id"])
-                replies = (
-                    core.handle_voice(
-                        "telegram",
-                        user_id,
-                        voice.get("mime_type") or "audio/ogg",
-                        base64.b64encode(audio).decode(),
-                        "html",
-                        answers,
-                    )
-                    if audio
-                    else [core.VOICE_FAILED]
-                )
-            elif message.get("text"):
-                replies = core.handle_text("telegram", user_id, message["text"], "html")
-            else:
-                replies = [core.MENU]
-        send(chat_id, replies)
-        for answer in answers:
+    if data.startswith(core.RATE_PREFIX):
+        text = core.rate("telegram", user_id, data)
+        _call("answerCallbackQuery", callback_query_id=callback["id"], text=text)
+        return
+    question = core.suggested_question("telegram", user_id, data)
+    if question is None:
+        _call(
+            "answerCallbackQuery", callback_query_id=callback["id"], text=core.ANSWER_EXPIRED[:200]
+        )
+        return
+    _call("answerCallbackQuery", callback_query_id=callback["id"])
+    # The tap leaves no trace in the chat: show the question being answered.
+    send(chat_id, [f"<b>{html.escape(question)}</b>"])
+    process_message({"chat": {"id": chat_id}, "text": question})
+
+
+def process_message(message: dict) -> None:
+    chat_id = message["chat"]["id"]
+    user_id = str(chat_id)
+    answers: list[core.Answer] = []
+    with showing(chat_id, "typing"):
+        replies = _replies(message, chat_id, user_id, answers)
+    message_id = send(chat_id, replies)
+    for answer in answers:
+        if message.get("voice") or message.get("audio"):  # asked aloud, read aloud
             with showing(chat_id, "record_voice"):
                 spoken = core.spoken_answer(answer)
             if spoken:
                 send_voice(chat_id, spoken)
+        _offer_more(chat_id, user_id, message_id, answer)
+
+
+def process_update(update: dict) -> None:
+    callback, message = update.get("callback_query"), update.get("message") or {}
+    if not callback and not (message.get("chat") or {}).get("id"):
+        return
+    if not core.first_delivery("telegram", str(update.get("update_id"))):
+        return
+    try:
+        if callback:
+            process_button(callback)
+        else:
+            process_message(message)
     except Exception as exc:
         logger.exception("Telegram update failed")
         log_event("telegram", "error", type(exc).__name__)

@@ -32,6 +32,7 @@ router = APIRouter(tags=["Bots"], include_in_schema=False)
 
 GRAPH = "https://graph.facebook.com/" + os.getenv("WHATSAPP_GRAPH_VERSION", "v27.0")
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+MAX_PHOTO_BYTES = 3_900_000  # ImageAttachment takes about 4 MB
 # Meta's window is 24 hours; the margin covers a digest run that takes a while.
 WINDOW_S = 23 * 3600
 
@@ -89,6 +90,42 @@ def menu_message(to: str) -> dict:
                     }
                     for title, rows in core.MENU_SECTIONS
                 ],
+            },
+        },
+    }
+
+
+def follow_up_message(to: str, extras: core.FollowUp) -> dict:
+    """Rating buttons, under the numbered follow-up questions: WhatsApp cuts a
+    button at 20 characters, so a question is picked by typing its number."""
+    english = extras.language == "en"
+    body = "Was this answer useful?" if english else "Cette réponse vous a-t-elle aidé ?"
+    if extras.questions:
+        numbers = [str(i) for i in range(1, len(extras.questions) + 1)]
+        choice = numbers[0]
+        if len(numbers) > 1:
+            choice = ", ".join(numbers[:-1]) + (" or " if english else " ou ") + numbers[-1]
+        header = (
+            f"To go further, reply {choice}:" if english else f"Pour continuer, tapez {choice} :"
+        )
+        lines = [f"{n}. {q}" for n, q in zip(numbers, extras.questions, strict=True)]
+        body = "\n".join([f"*{header}*", *lines]) + f"\n\n{body}"
+    titles = (
+        core.label(core.RATE_USEFUL, extras.language),
+        core.label(core.RATE_NOT_USEFUL, extras.language),
+    )
+    return {
+        "messaging_product": "whatsapp",
+        "to": to,
+        "type": "interactive",
+        "interactive": {
+            "type": "button",
+            "body": {"text": body},
+            "action": {
+                "buttons": [
+                    {"type": "reply", "reply": {"id": button_id, "title": title}}
+                    for button_id, title in zip(core.rate_ids(extras.token), titles, strict=True)
+                ]
             },
         },
     }
@@ -210,14 +247,68 @@ def acknowledge(message_id: str) -> None:
         logger.debug("WhatsApp read receipt failed", exc_info=True)
 
 
-def _download_media(media_id: str) -> tuple[bytes, str] | None:
+def _download_media(media_id: str, max_bytes: int = MAX_AUDIO_BYTES) -> tuple[bytes, str] | None:
     info = httpx.get(f"{GRAPH}/{media_id}", headers=_headers(), timeout=30).json()
-    if not info.get("url") or int(info.get("file_size") or 0) > MAX_AUDIO_BYTES:
+    if not info.get("url") or int(info.get("file_size") or 0) > max_bytes:
         return None
     response = httpx.get(info["url"], headers=_headers(), timeout=60)
     if response.status_code != 200:
         return None
     return response.content, (info.get("mime_type") or "audio/ogg").split(";")[0]
+
+
+def _photo_of(message: dict) -> dict | None:
+    """The image of a message, sent as a photo or as a file."""
+    media = message.get(message.get("type", "")) or {}
+    is_image = message.get("type") == "image" or (
+        message.get("type") == "document" and (media.get("mime_type") or "").startswith("image/")
+    )
+    return media if is_image else None
+
+
+def _replies(message: dict, sender: str, answers: list[core.Answer]) -> list[str]:
+    kind = message.get("type")
+    photo = _photo_of(message)
+    if (kind == "audio" or photo) and core.quota_reached("whatsapp", sender):
+        # Checked before the download: no file fetched, nothing transcribed.
+        return [core.QUOTA_REACHED.format(n=core.DAILY_LIMIT)]
+    if kind == "text":
+        text = (message.get("text") or {}).get("body", "")
+        return core.handle_text("whatsapp", sender, text, "whatsapp", answers=answers)
+    if kind == "audio":
+        media = _download_media((message.get("audio") or {}).get("id", ""))
+        if not media:
+            return [core.VOICE_FAILED]
+        data = base64.b64encode(media[0]).decode()
+        return core.handle_voice("whatsapp", sender, media[1], data, "whatsapp", answers)
+    if photo:
+        if notice := core.photo_notice("whatsapp", sender):
+            send(sender, [notice])
+        media = _download_media(photo.get("id", ""), MAX_PHOTO_BYTES)
+        if not media:
+            return [core.PHOTO_FAILED]
+        data = base64.b64encode(media[0]).decode()
+        caption = photo.get("caption") or ""
+        return core.handle_photo("whatsapp", sender, media[1], data, caption, "whatsapp", answers)
+    if kind == "document":
+        return [core.FILE_UNSUPPORTED]
+    if kind == "button":
+        return _button_replies(sender, (message.get("button") or {}).get("payload", ""))
+    if kind == "interactive":
+        interactive = message.get("interactive") or {}
+        choice = interactive.get("list_reply") or interactive.get("button_reply") or {}
+        choice_id = choice.get("id", "")
+        if choice_id.startswith(core.RATE_PREFIX):
+            return [core.rate("whatsapp", sender, choice_id)]
+        return core.menu_reply("whatsapp", sender, choice_id, "whatsapp")
+    if kind == "reaction":
+        # A thumb rates the last answer; any other reaction needs no reply.
+        emoji = (message.get("reaction") or {}).get("emoji") or ""
+        if emoji[:1] in ("👍", "👎"):
+            reply = core.rate_last("whatsapp", sender, emoji[:1] == "👍")
+            return [reply] if reply else []
+        return []
+    return [core.MENU]
 
 
 def process_message(message: dict) -> None:
@@ -226,41 +317,15 @@ def process_message(message: dict) -> None:
         return
     _open_window(sender)
     acknowledge(message.get("id", ""))
-    answers: list[core.Answer] = []  # filled for a voice message: read aloud too
+    answers: list[core.Answer] = []
     try:
-        if message.get("type") == "text":
-            replies = core.handle_text(
-                "whatsapp", sender, (message.get("text") or {}).get("body", ""), "whatsapp"
-            )
-        elif message.get("type") == "audio" and core.quota_reached("whatsapp", sender):
-            # Checked before the download: no file fetched, nothing transcribed.
-            replies = [core.QUOTA_REACHED.format(n=core.DAILY_LIMIT)]
-        elif message.get("type") == "audio":
-            media = _download_media((message.get("audio") or {}).get("id", ""))
-            replies = (
-                core.handle_voice(
-                    "whatsapp",
-                    sender,
-                    media[1],
-                    base64.b64encode(media[0]).decode(),
-                    "whatsapp",
-                    answers,
-                )
-                if media
-                else [core.VOICE_FAILED]
-            )
-        elif message.get("type") == "button":
-            replies = _button_replies(sender, (message.get("button") or {}).get("payload", ""))
-        elif message.get("type") == "interactive":
-            interactive = message.get("interactive") or {}
-            choice = interactive.get("list_reply") or interactive.get("button_reply") or {}
-            replies = core.menu_reply("whatsapp", sender, choice.get("id", ""), "whatsapp")
-        else:
-            replies = [core.MENU]
-        send(sender, replies)
+        send(sender, _replies(message, sender, answers))
         for answer in answers:
-            if spoken := core.spoken_answer(answer):
-                send_audio(sender, spoken)
+            if message.get("type") == "audio":  # asked aloud, read aloud
+                if spoken := core.spoken_answer(answer):
+                    send_audio(sender, spoken)
+            if extras := core.follow_up("whatsapp", sender, answer):
+                _post_message(follow_up_message(sender, extras))
     except Exception as exc:
         logger.exception("WhatsApp message failed")
         log_event("whatsapp", "error", type(exc).__name__)

@@ -396,11 +396,20 @@ def _run_image_query(request: QueryRequest) -> QueryGraphResult:
     chunks = retrieval.retrieve(question=enriched.search_query, category=request.category, top_k=5)
     if chunks:
         answer = generation.build_answer_with_image(
-            request.question, chunks, image.mime_type, image.data, history=request.history
+            request.question,
+            chunks,
+            image.mime_type,
+            image.data,
+            history=request.history,
+            language=request.language,
         )
     else:
         answer = generation.answer_from_image(
-            image.mime_type, image.data, request.question, history=request.history
+            image.mime_type,
+            image.data,
+            request.question,
+            history=request.history,
+            language=request.language,
         )
     return QueryGraphResult(
         answer=answer,
@@ -550,6 +559,7 @@ def _stream_image_query(
                     image.data,
                     history,
                     max_output_tokens=request.max_tokens,
+                    language=request.language,
                 )
             return generation.stream_answer_from_image(
                 image.mime_type,
@@ -557,6 +567,7 @@ def _stream_image_query(
                 request.question,
                 history,
                 max_output_tokens=request.max_tokens,
+                language=request.language,
             )
 
         try:

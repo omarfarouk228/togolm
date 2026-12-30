@@ -126,14 +126,17 @@ def summary(conn, days: int) -> dict:
         cur.execute(
             """
             SELECT channel, kind, COUNT(*) FROM channel_events
-            WHERE created_at >= %s AND kind IN ('error', 'send_refused', 'delivery_failed')
+            WHERE created_at >= %s
+              AND kind IN ('error', 'send_refused', 'delivery_failed', 'useful', 'not_useful')
             GROUP BY channel, kind
             """,
             (since,),
         )
         incidents: dict[str, dict] = {}
+        ratings: dict[str, dict] = {}  # taps on the bots' "Utile" / "Pas utile"
         for ch, kind, n in cur.fetchall():
-            incidents.setdefault(ch, {})[kind] = n
+            group = ratings if kind in RATINGS else incidents
+            group.setdefault(ch, {})[kind] = n
 
         cur.execute(
             """
@@ -209,6 +212,8 @@ def summary(conn, days: int) -> dict:
                 "last_question_at": r[10].isoformat() if r and r[10] else None,
                 "reports": reports.get(ch, 0),
                 "incidents": incidents.get(ch, {}),
+                "useful": ratings.get(ch, {}).get("useful", 0),
+                "not_useful": ratings.get(ch, {}).get("not_useful", 0),
             }
         )
     return {
@@ -289,8 +294,14 @@ def csv_rows(conn, limit: int = 100_000, **filters) -> Iterator[str]:
 # ── Events and health ─────────────────────────────────────────────────────────
 
 
+RATINGS = ("useful", "not_useful")
+
+
 def events(conn, limit: int, channel: str | None = None) -> list[dict]:
-    where, params = ("WHERE channel = %s", [channel]) if channel else ("", [])
+    """Incidents and outages; ratings are only counted (see the channel stats)."""
+    where, params = "WHERE kind <> ALL(%s)", [list(RATINGS)]
+    if channel:
+        where, params = where + " AND channel = %s", params + [channel]
     with conn.cursor() as cur:
         cur.execute(
             f"SELECT id, channel, kind, detail, created_at FROM channel_events {where} "

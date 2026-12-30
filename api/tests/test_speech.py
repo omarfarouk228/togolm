@@ -159,7 +159,7 @@ def test_telegram_sends_the_spoken_answer_after_the_text():
         patch.object(core, "handle_voice", side_effect=_answering),
         patch.object(core, "spoken_answer", return_value=b"mp3"),
         patch.object(telegram, "_call"),
-        patch.object(telegram, "_download_voice", return_value=b"ogg"),
+        patch.object(telegram, "_download", return_value=b"ogg"),
         patch.object(telegram, "send") as send,
         patch.object(telegram, "send_voice") as send_voice,
     ):
