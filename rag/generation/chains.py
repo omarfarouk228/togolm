@@ -44,6 +44,7 @@ from rag.generation.prompts import (
     TRANSLATE_TO_FRENCH_PROMPT,
     language_instruction,
 )
+from rag.small_talk import ready_reply
 
 History = list[Any]
 Intent = Literal["on_topic", "off_topic"]
@@ -281,6 +282,8 @@ def _off_topic_language(language: str | None) -> str:
 
 def answer_without_corpus(question: str, history: History, language: str = "fr") -> str:
     """Answer an off-topic message without corpus context (graph off_topic_node)."""
+    if reply := ready_reply(question, language, len(history) // 2):
+        return reply
     if not llm_available():
         return OFF_TOPIC_GREETING
     chain = (
@@ -480,6 +483,9 @@ def stream_without_corpus(
     question: str, history: History | None = None, language: str = "fr"
 ) -> Iterator[tuple[str, str]]:
     """Stream an off-topic reply, handling missing key and failures internally."""
+    if reply := ready_reply(question, language, len(history or []) // 2):
+        yield ("chunk", reply)
+        return
     if not llm_available():
         yield ("chunk", OFF_TOPIC_GREETING)
         return

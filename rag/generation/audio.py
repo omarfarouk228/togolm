@@ -10,10 +10,14 @@ has no use for one: writing it takes as long as the transcription itself.
 
 import base64
 import json
+import logging
 import os
+import time
 from functools import lru_cache
 
 from rag.generation.llm import _fallback_model_name, _primary_model_name
+
+logger = logging.getLogger("togolm.speech")
 
 
 def _thinking_off(model: str) -> dict:
@@ -54,6 +58,20 @@ TRANSCRIBE_TIMEOUT_MS = 30_000
 FIRST_MODEL_TIMEOUT_MS = 10_000
 
 
+# French and English are easy: a light model hears them, the usual ones take
+# over if it fails. Éwé and Kabiyè stay on the usual models, for quality.
+EASY_LANGUAGES = ("fr", "en")
+DEFAULT_LIGHT_MODEL = "gemini-3.5-flash-lite"
+
+
+def _models(language: str) -> list[str]:
+    models = [_primary_model_name(), _fallback_model_name()]
+    if language in EASY_LANGUAGES:
+        light = os.getenv("GEMINI_TRANSCRIBE_MODEL", "").strip() or DEFAULT_LIGHT_MODEL
+        models.insert(0, light)
+    return list(dict.fromkeys(models))
+
+
 class TranscriptionError(Exception):
     """Raised when no model could transcribe the recording."""
 
@@ -83,9 +101,7 @@ def transcribe_audio(mime_type: str, data_b64: str, language: str, translate: bo
     ]
 
     last_error: Exception | None = None
-    models = [_primary_model_name()]
-    if _fallback_model_name() not in models:
-        models.append(_fallback_model_name())
+    models = _models(language)
     for model in models:
         last = model == models[-1]
         config = types.GenerateContentConfig(
@@ -98,9 +114,13 @@ def transcribe_audio(mime_type: str, data_b64: str, language: str, translate: bo
             thinking_config=types.ThinkingConfig(**_thinking_off(model)),
         )
         try:
+            started = time.monotonic()
             response = client.models.generate_content(model=model, contents=contents, config=config)
-            return parse_transcription(response.text or "")
-        except Exception as e:  # try the fallback model
+            result = parse_transcription(response.text or "")
+            logger.info("Transcribed by %s in %.1f s", model, time.monotonic() - started)
+            return result
+        except Exception as e:  # try the next model
+            logger.warning("Transcription failed on %s: %s", model, type(e).__name__)
             last_error = e
     raise TranscriptionError(str(last_error))
 

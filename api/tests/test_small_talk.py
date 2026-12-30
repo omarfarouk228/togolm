@@ -6,7 +6,8 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from rag.orchestration.classification import is_small_talk, is_trivially_off_topic
+from rag.orchestration.classification import is_trivially_off_topic
+from rag.small_talk import is_small_talk, ready_reply
 
 
 @pytest.mark.parametrize(
@@ -51,19 +52,76 @@ def _events(client: TestClient, **body) -> list[dict]:
     return [json.loads(line) for line in lines]
 
 
-def test_small_talk_has_no_sources_and_runs_no_search(client: TestClient):
+def test_small_talk_is_answered_without_search_model_or_sources(client: TestClient):
     from api.app.features.query import router
+    from rag.generation import chains
 
     with (
         patch.object(router, "_SearchPreparation") as search,
-        patch.object(
-            router.generation, "stream_without_corpus", return_value=iter([("chunk", "Oui !")])
-        ),
+        patch.object(chains, "get_chat_model_with_fallback") as model,
     ):
         events = _events(client, question="Hello, tu m'entends ?")
     search.assert_not_called()
-    assert "".join(e["text"] for e in events if e["type"] == "chunk") == "Oui !"
+    model.assert_not_called()
+    assert "je vous entends" in "".join(e["text"] for e in events if e["type"] == "chunk")
     assert [e["sources"] for e in events if e["type"] == "sources"] == [[]]
+
+
+@pytest.mark.parametrize(
+    ("message", "language", "expected"),
+    [
+        ("Bonjour, comment tu vas ?", "fr", "Je vais très bien"),
+        ("Merci beaucoup, à bientôt !", "fr", "Au revoir"),
+        ("Bien merci, et toi ?", "fr", "Je vais très bien"),
+        ("Merci !", "fr", "Avec plaisir"),
+        ("D'accord", "fr", "Très bien"),
+        ("Hi, can you hear me?", "en", "I can hear you"),
+        # These need the model.
+        ("Parlons en anglais", "fr", None),
+        ("Bonjour", "ee", None),
+        ("Bonjour, comment avoir un passeport ?", "fr", None),
+    ],
+)
+def test_ready_reply(message, language, expected):
+    reply = ready_reply(message, language)
+    assert (expected in reply) if expected else reply is None
+
+
+def test_ready_replies_vary_and_their_audio_is_kept(monkeypatch):
+    from api.app.features.query import speech as spoken
+
+    first, second = (ready_reply("Bonjour", "fr", turn) for turn in (0, 1))
+    assert first != second
+    kept = {}
+
+    class Redis:
+        def get(self, key):
+            return None
+
+        def incr(self, key):
+            return 1
+
+        def expire(self, *args):
+            pass
+
+        def set(self, key, value, ex):
+            kept[len(kept)] = ex
+
+    monkeypatch.setattr(spoken, "get_redis", lambda: Redis())
+    monkeypatch.setattr(spoken.speech, "synthesize", lambda text, language: b"mp3")
+    spoken.speak(first, "fr")
+    spoken.speak("Le passeport coûte 30 000 francs CFA.", "fr")
+    assert list(kept.values()) == [spoken.READY_CACHE_TTL_S, spoken.CACHE_TTL_S]
+
+
+def test_light_model_hears_french_but_not_ewe(monkeypatch):
+    from rag.generation import audio
+
+    monkeypatch.setenv("GEMINI_MODEL", "principal")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "secours")
+    monkeypatch.delenv("GEMINI_TRANSCRIBE_MODEL", raising=False)
+    assert audio._models("fr") == [audio.DEFAULT_LIGHT_MODEL, "principal", "secours"]
+    assert audio._models("ee") == ["principal", "secours"]
 
 
 def test_spoken_answers_are_asked_to_be_short(monkeypatch):

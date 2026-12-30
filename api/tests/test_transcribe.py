@@ -102,4 +102,5 @@ def test_translation_is_only_asked_for_when_wanted(monkeypatch, translate):
     assert result == {"text": "Bonjour", "translation_fr": "", "spoken_language": "fr"}
     assert all(("francais" in prompt) is translate for _, prompt, _ in calls)
     # A slow first model gives way quickly, the fallback gets the full time.
-    assert [timeout for _, _, timeout in calls] == [10_000, 30_000]
+    assert [timeout for _, _, timeout in calls] == [10_000] * len(calls)
+    assert len(calls) == 2
