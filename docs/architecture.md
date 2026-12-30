@@ -221,7 +221,7 @@ Une question vocale compte pour une seule requête : `/v1/transcribe` et `/v1/sp
 
 ### 5.3 Bots et alertes
 
-Les bots Telegram (@TogoLMBot) et WhatsApp (+228 99 17 92 70) passent par le même moteur que l'API. Ils acceptent le texte et les messages vocaux, limitent chaque utilisateur à `BOT_DAILY_LIMIT` questions par jour (30 par défaut) et gèrent `/alerte <sujet>`. Sur WhatsApp, les alertes partent avec le modèle de message approuvé `togolm_alerte`.
+Les bots Telegram (@TogoLMBot) et WhatsApp (+228 99 17 92 70) passent par le même moteur que l'API. Ils acceptent le texte, les messages vocaux et la photo d'un document (jamais enregistrée ; seule la légende est journalisée), limitent chaque utilisateur à `BOT_DAILY_LIMIT` questions par jour (30 par défaut) et gèrent `/alerte <sujet>`. Sous chaque réponse : questions de suite (modèle léger, après l'envoi) et « Utile / Pas utile ». « Pas utile » et `/erreur` créent un signalement visible dans l'admin. Les boutons Telegram exigent `callback_query` dans le webhook : relancer `scripts/bots/telegram_setup.py`. Sur WhatsApp, les alertes partent avec le modèle de message approuvé `togolm_alerte`.
 
 ### 5.4 Paiements
 

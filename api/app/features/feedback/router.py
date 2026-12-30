@@ -94,3 +94,17 @@ def record_feedback(body: FeedbackRequest, category: str, prefix: str | None) ->
         conn.close()
 
     return str(feedback_id)
+
+
+def complete_feedback(feedback_id: str, comment: str) -> None:
+    """Add what was wrong to a report made with one tap (the bots' "Pas utile")."""
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE response_feedback SET comment = %s, category = 'incorrect' WHERE id = %s",
+                (comment, feedback_id),
+            )
+        conn.commit()
+    finally:
+        conn.close()

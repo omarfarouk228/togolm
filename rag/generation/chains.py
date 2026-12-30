@@ -379,11 +379,12 @@ def answer_from_image(
     question: str,
     history: History | None = None,
     max_output_tokens: int = 2048,
+    language: str = "fr",
 ) -> str:
     """Answer directly from the image when corpus retrieval found nothing."""
     if llm_available():
         try:
-            messages = _image_answer_messages(mime_type, data, question, history or [])
+            messages = _image_answer_messages(mime_type, data, question, history or [], language)
             model = get_chat_model_with_fallback(max_output_tokens=max_output_tokens)
             return str(model.invoke(messages).content) or NO_CORPUS_ANSWER
         except Exception:
@@ -391,10 +392,16 @@ def answer_from_image(
     return NO_CORPUS_ANSWER
 
 
+def _image_language(language: str, question: str) -> str:
+    section = _language_section(language, question) if language != "fr" else ""
+    return f"\n\n{section.strip()}" if section.strip() else ""
+
+
 def _image_answer_messages(
-    mime_type: str, data: str, question: str, history: History
+    mime_type: str, data: str, question: str, history: History, language: str = "fr"
 ) -> list[BaseMessage]:
     text = question.strip() or "Décris cette image et explique ce qu'elle représente."
+    text += _image_language(language, question)
     content: list[Any] = [_image_content_block(mime_type, data), {"type": "text", "text": text}]
     return [
         SystemMessage(IMAGE_ANSWER_SYSTEM),
@@ -410,6 +417,7 @@ def build_answer_with_image(
     data: str,
     history: History | None = None,
     max_output_tokens: int = 2048,
+    language: str = "fr",
 ) -> str:
     """Answer an image query whose derived search found corpus matches.
 
@@ -423,7 +431,7 @@ def build_answer_with_image(
     if llm_available():
         try:
             messages = _image_context_answer_messages(
-                question, chunks, mime_type, data, history or []
+                question, chunks, mime_type, data, history or [], language
             )
             model = get_chat_model_with_fallback(max_output_tokens=max_output_tokens)
             return str(model.invoke(messages).content) or NO_CORPUS_ANSWER
@@ -435,11 +443,17 @@ def build_answer_with_image(
 
 
 def _image_context_answer_messages(
-    question: str, chunks: list[Any], mime_type: str, data: str, history: History
+    question: str,
+    chunks: list[Any],
+    mime_type: str,
+    data: str,
+    history: History,
+    language: str = "fr",
 ) -> list[BaseMessage]:
     text = (
         f"CONTEXTE :\n{_format_context(chunks)}\n\n"
-        f"QUESTION : {question.strip() or 'Que puis-je savoir sur cette image ?'}\n\nRÉPONSE :"
+        f"QUESTION : {question.strip() or 'Que puis-je savoir sur cette image ?'}"
+        f"{_image_language(language, question)}\n\nRÉPONSE :"
     )
     content: list[Any] = [_image_content_block(mime_type, data), {"type": "text", "text": text}]
     return [
@@ -513,10 +527,11 @@ def stream_answer_from_image(
     question: str,
     history: History | None = None,
     max_output_tokens: int = 2048,
+    language: str = "fr",
 ) -> Iterator[tuple[str, str]]:
     """Stream an answer grounded directly on the image. Raises on LLM failure so the
     caller can fall back, matching stream_answer's contract."""
-    messages = _image_answer_messages(mime_type, data, question, history or [])
+    messages = _image_answer_messages(mime_type, data, question, history or [], language)
     model = get_chat_model_with_fallback(max_output_tokens=max_output_tokens, streaming=True)
     for chunk in model.stream(messages):
         yield from _iter_chunk_events(chunk)
@@ -529,12 +544,15 @@ def stream_answer_with_image(
     data: str,
     history: History | None = None,
     max_output_tokens: int = 2048,
+    language: str = "fr",
 ) -> Iterator[tuple[str, str]]:
     """Stream an answer for an image query whose derived search found corpus
     matches, grounded in both the image and the retrieved chunks (see
     build_answer_with_image for why the image must stay in the loop here).
     Raises on LLM failure so the caller can fall back."""
-    messages = _image_context_answer_messages(question, chunks, mime_type, data, history or [])
+    messages = _image_context_answer_messages(
+        question, chunks, mime_type, data, history or [], language
+    )
     model = get_chat_model_with_fallback(max_output_tokens=max_output_tokens, streaming=True)
     for chunk in model.stream(messages):
         yield from _iter_chunk_events(chunk)
