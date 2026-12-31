@@ -137,6 +137,25 @@ class TestProcedureWithoutCard:
         for other in ("Combien coûte un permis ?", "Le renouvellement du parlement, quand ?"):
             assert "10 000 FCFA" in chains._context_section([_chunk(text)], other)
 
+    def test_the_whole_card_comes_first_and_missing_figures_are_said(self, monkeypatch):
+        part = _chunk(
+            "Étapes : 1. Remplir", "Renouvellement boîte postale", "service-public.gouv.tg"
+        )
+        card = {"cost": "Le tarif varie suivant la zone", "documents": ["Pièce d'identité"]}
+        monkeypatch.setattr(chains, "load_card", lambda url: card)
+        question = "Combien coûte ma boîte postale ?"
+        section = chains._context_section([_chunk("Presse."), part], question)
+        assert section.index("FICHE OFFICIELLE COMPLÈTE") < section.index("Presse.")
+        assert "Le tarif varie suivant la zone" in section and "Étapes : 1." not in section
+        assert "AUCUN montant" in section and "AUCUN délai" in section
+        # Given by the card, even outside its cost field: no such reminder.
+        card.update(summary="Redevance de 5 000 FCFA", duration="3 jours")
+        section = chains._context_section([part], question)
+        assert "AUCUN montant" not in section and "AUCUN délai" not in section
+        # Card not found: the passages as they are.
+        monkeypatch.setattr(chains, "load_card", lambda url: None)
+        assert chains._context_section([part], question) == chains._format_context([part])
+
 
 class TestInputBounds:
     def test_long_history_message_is_cut_not_rejected(self):
